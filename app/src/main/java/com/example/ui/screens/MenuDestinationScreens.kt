@@ -1,5 +1,6 @@
 package com.example.ui.screens
 
+import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import androidx.compose.foundation.BorderStroke
@@ -29,20 +30,27 @@ import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.automirrored.filled.Logout
 import androidx.compose.material.icons.automirrored.filled.OpenInNew
+import androidx.compose.material.icons.filled.AccountBalanceWallet
 import androidx.compose.material.icons.filled.AutoAwesome
+import androidx.compose.material.icons.filled.CardGiftcard
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.DeleteForever
 import androidx.compose.material.icons.filled.Description
 import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.filled.Forum
 import androidx.compose.material.icons.filled.Gavel
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.HomeWork
 import androidx.compose.material.icons.filled.Info
+import androidx.compose.material.icons.filled.LocationCity
 import androidx.compose.material.icons.filled.LockOpen
-import androidx.compose.material.icons.filled.MoreVert
+import androidx.compose.material.icons.filled.Map
+import androidx.compose.material.icons.filled.Menu
 import androidx.compose.material.icons.filled.NotificationsActive
 import androidx.compose.material.icons.filled.Person
+import androidx.compose.material.icons.filled.PinDrop
+import androidx.compose.material.icons.filled.Policy
 import androidx.compose.material.icons.filled.VerifiedUser
 import androidx.compose.material.icons.filled.WorkspacePremium
 import androidx.compose.material3.AlertDialog
@@ -61,8 +69,10 @@ import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -70,12 +80,14 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -83,14 +95,22 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardCapitalization
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.example.BuildConfig
 import com.example.R
+import com.example.data.PaymentPurpose
+import com.example.data.PinCodeLookupService
 import com.example.data.PremiumSchedule
-import com.example.data.model.PaymentMethod
+import com.example.data.UpiPaymentHelper
+import com.example.data.model.ListingType
 import com.example.data.model.PremiumMembership
 import com.example.data.model.UserRole
+import com.example.ui.components.UpiPaymentDialog
 import com.example.ui.theme.BrokerAmber
 import com.example.ui.theme.BrokerBlue
 import com.example.ui.theme.BrokerDeepPurple
@@ -103,17 +123,33 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 
+internal const val PRIVACY_POLICY_URL =
+  "https://mdhashim248-sudo.github.io/Property-Broker-Privacy/"
+
+internal fun openPrivacyPolicy(context: Context) {
+  runCatching {
+    val intent =
+      Intent(Intent.ACTION_VIEW, Uri.parse(PRIVACY_POLICY_URL)).apply {
+        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+      }
+    context.startActivity(intent)
+  }
+}
+
 @Composable
 fun AppOverflowMenu(
   isPremiumActive: Boolean = false,
-  showPremiumOption: Boolean = PremiumSchedule.isPremiumFeatureEnabled(),
+  showPremiumOption: Boolean = PremiumSchedule.isPaymentSystemLive(),
   onOpenHome: () -> Unit,
   onOpenProfile: () -> Unit,
+  onOpenMyProperties: () -> Unit = {},
+  onOpenReferrals: () -> Unit = {},
   onOpenPremium: () -> Unit,
   onOpenTerms: () -> Unit,
   onSignOut: () -> Unit,
   menuButtonTestTag: String = "home_overflow_menu",
 ) {
+  val context = LocalContext.current
   var showMenu by remember { mutableStateOf(false) }
 
   Box {
@@ -122,8 +158,8 @@ fun AppOverflowMenu(
       modifier = Modifier.testTag(menuButtonTestTag),
     ) {
       Icon(
-        imageVector = Icons.Filled.MoreVert,
-        contentDescription = "More options",
+        imageVector = Icons.Filled.Menu,
+        contentDescription = stringResource(R.string.menu_open_cd),
       )
     }
     DropdownMenu(
@@ -159,6 +195,38 @@ fun AppOverflowMenu(
           onOpenProfile()
         },
         modifier = Modifier.testTag("menu_profile_item"),
+      )
+      // Directly below Profile: My Properties
+      DropdownMenuItem(
+        text = { Text(stringResource(R.string.menu_my_properties), fontWeight = FontWeight.Medium) },
+        leadingIcon = {
+          Icon(
+            imageVector = Icons.Filled.HomeWork,
+            contentDescription = null,
+            tint = BrokerIndigo,
+          )
+        },
+        onClick = {
+          showMenu = false
+          onOpenMyProperties()
+        },
+        modifier = Modifier.testTag("menu_my_properties_item"),
+      )
+      // Refer & Earn option
+      DropdownMenuItem(
+        text = { Text(stringResource(R.string.menu_refer_earn), fontWeight = FontWeight.Medium) },
+        leadingIcon = {
+          Icon(
+            imageVector = Icons.Filled.CardGiftcard,
+            contentDescription = null,
+            tint = BrokerAmber,
+          )
+        },
+        onClick = {
+          showMenu = false
+          onOpenReferrals()
+        },
+        modifier = Modifier.testTag("menu_refer_earn_item"),
       )
       if (showPremiumOption) {
         DropdownMenuItem(
@@ -201,7 +269,7 @@ fun AppOverflowMenu(
       DropdownMenuItem(
         text = {
           Text(
-            stringResource(R.string.menu_terms_conditions),
+            stringResource(R.string.menu_rules_regulations),
             fontWeight = FontWeight.Medium,
           )
         },
@@ -217,6 +285,26 @@ fun AppOverflowMenu(
           onOpenTerms()
         },
         modifier = Modifier.testTag("menu_terms_item"),
+      )
+      DropdownMenuItem(
+        text = {
+          Text(
+            stringResource(R.string.menu_privacy_policy),
+            fontWeight = FontWeight.Medium,
+          )
+        },
+        leadingIcon = {
+          Icon(
+            imageVector = Icons.Filled.Policy,
+            contentDescription = null,
+            tint = BrokerBlue,
+          )
+        },
+        onClick = {
+          showMenu = false
+          openPrivacyPolicy(context)
+        },
+        modifier = Modifier.testTag("menu_privacy_policy_item"),
       )
 
       HorizontalDivider(modifier = Modifier.padding(vertical = 4.dp))
@@ -236,6 +324,18 @@ fun AppOverflowMenu(
         },
         modifier = Modifier.testTag("menu_logout_item"),
       )
+
+      HorizontalDivider(modifier = Modifier.padding(vertical = 4.dp))
+
+      Text(
+        text = "${stringResource(R.string.app_name)} • v${BuildConfig.VERSION_NAME}",
+        style = MaterialTheme.typography.labelSmall,
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+        modifier =
+          Modifier.fillMaxWidth()
+            .padding(horizontal = 16.dp, vertical = 6.dp)
+            .testTag("menu_app_version"),
+      )
     }
   }
 }
@@ -246,16 +346,24 @@ fun ProfileScreen(
   displayName: String,
   email: String,
   currentRole: UserRole,
+  city: String = "",
+  state: String = "",
+  pinCode: String = "",
+  referralCode: String = "",
+  referralInstallCount: Long = 0L,
   isPremiumActive: Boolean,
-  showPremiumOption: Boolean = PremiumSchedule.isPremiumFeatureEnabled(),
+  showPremiumOption: Boolean = PremiumSchedule.isPaymentSystemLive(),
   myListingsCount: Int,
   favoriteCount: Int,
   unlockedCount: Int,
   activeAlertsCount: Int = 0,
   isDeletingAccount: Boolean = false,
   onSelectRole: (UserRole) -> Unit,
+  onUpdateLocation: (city: String, state: String, pinCode: String) -> Unit = { _, _, _ -> },
   onBack: () -> Unit,
   onOpenHome: () -> Unit,
+  onOpenMyProperties: () -> Unit = {},
+  onOpenReferrals: () -> Unit = {},
   onOpenPremium: () -> Unit,
   onOpenAlerts: (() -> Unit)? = null,
   onOpenTerms: () -> Unit,
@@ -263,7 +371,22 @@ fun ProfileScreen(
   onSignOut: () -> Unit,
   onDeleteAccount: () -> Unit = {},
 ) {
+  val context = LocalContext.current
   var showDeleteDialog by remember { mutableStateOf(false) }
+  var editPinCode by remember(pinCode) { mutableStateOf(pinCode) }
+  var editCity by remember(city) { mutableStateOf(city) }
+  var editState by remember(state) { mutableStateOf(state) }
+
+  LaunchedEffect(editPinCode) {
+    val cleanPin = editPinCode.trim()
+    if (PinCodeLookupService.isValidIndianPinCode(cleanPin) && cleanPin != pinCode) {
+      val result = PinCodeLookupService.lookup(context, cleanPin)
+      if (result != null) {
+        if (result.city.isNotBlank()) editCity = result.city.take(80)
+        if (result.state.isNotBlank()) editState = result.state.take(80)
+      }
+    }
+  }
 
   if (showDeleteDialog) {
     AlertDialog(
@@ -314,6 +437,8 @@ fun ProfileScreen(
             showPremiumOption = showPremiumOption,
             onOpenHome = onOpenHome,
             onOpenProfile = {},
+            onOpenMyProperties = onOpenMyProperties,
+            onOpenReferrals = onOpenReferrals,
             onOpenPremium = onOpenPremium,
             onOpenTerms = onOpenTerms,
             onSignOut = onSignOut,
@@ -435,12 +560,12 @@ fun ProfileScreen(
           modifier = Modifier.fillMaxWidth(),
         ) {
           ProfileStatCard(
-            label = "Listings",
+            label = "My Properties",
             value = myListingsCount.toString(),
             icon = Icons.Filled.HomeWork,
             accent = BrokerBlue,
-            onClick = null,
-            modifier = Modifier.weight(1f),
+            onClick = onOpenMyProperties,
+            modifier = Modifier.weight(1f).testTag("profile_my_properties_stat"),
           )
           ProfileStatCard(
             label = "Favorites",
@@ -513,6 +638,84 @@ fun ProfileScreen(
           }
         }
 
+        // User City & State Location Card
+        Card(
+          shape = RoundedCornerShape(14.dp),
+          colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+          elevation = CardDefaults.cardElevation(defaultElevation = 2.dp),
+          modifier = Modifier.fillMaxWidth().testTag("profile_location_card"),
+        ) {
+          Column(
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+            modifier = Modifier.fillMaxWidth().padding(16.dp),
+          ) {
+            Text(
+              text = "Your City & State",
+              style = MaterialTheme.typography.titleMedium,
+              fontWeight = FontWeight.Bold,
+            )
+            Text(
+              text = "Enter your 6-digit Pin Code to auto-fill City & State, or update manually.",
+              style = MaterialTheme.typography.bodySmall,
+              color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            OutlinedTextField(
+              value = editPinCode,
+              onValueChange = { editPinCode = it.filter(Char::isDigit).take(6) },
+              label = { Text("Pin Code (Optional)") },
+              placeholder = { Text("e.g. 400001") },
+              leadingIcon = {
+                Icon(Icons.Filled.PinDrop, contentDescription = null, tint = BrokerIndigo)
+              },
+              keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+              singleLine = true,
+              modifier = Modifier.fillMaxWidth().testTag("profile_pincode_input"),
+            )
+            Row(
+              horizontalArrangement = Arrangement.spacedBy(10.dp),
+              modifier = Modifier.fillMaxWidth(),
+            ) {
+              OutlinedTextField(
+                value = editCity,
+                onValueChange = { editCity = it.take(80) },
+                label = { Text("City") },
+                placeholder = { Text("Mumbai") },
+                leadingIcon = {
+                  Icon(Icons.Filled.LocationCity, contentDescription = null, tint = BrokerIndigo)
+                },
+                keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Words),
+                singleLine = true,
+                modifier = Modifier.weight(1f).testTag("profile_city_input"),
+              )
+              OutlinedTextField(
+                value = editState,
+                onValueChange = { editState = it.take(80) },
+                label = { Text("State") },
+                placeholder = { Text("Maharashtra") },
+                leadingIcon = {
+                  Icon(Icons.Filled.Map, contentDescription = null, tint = BrokerIndigo)
+                },
+                keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Words),
+                singleLine = true,
+                modifier = Modifier.weight(1f).testTag("profile_state_input"),
+              )
+            }
+            val hasChanges =
+              editCity.trim() != city.trim() ||
+                editState.trim() != state.trim() ||
+                editPinCode.trim() != pinCode.trim()
+            Button(
+              onClick = { onUpdateLocation(editCity.trim(), editState.trim(), editPinCode.trim()) },
+              enabled = hasChanges && (editCity.isNotBlank() || editState.isNotBlank()),
+              colors = ButtonDefaults.buttonColors(containerColor = BrokerIndigo),
+              shape = RoundedCornerShape(10.dp),
+              modifier = Modifier.fillMaxWidth().height(48.dp).testTag("profile_save_location_button"),
+            ) {
+              Text("Save City & State", fontWeight = FontWeight.Bold, color = Color.White)
+            }
+          }
+        }
+
         // Quick Links Card
         Card(
           shape = RoundedCornerShape(14.dp),
@@ -521,14 +724,35 @@ fun ProfileScreen(
           modifier = Modifier.fillMaxWidth(),
         ) {
           Column(modifier = Modifier.fillMaxWidth()) {
+            ProfileMenuRow(
+              icon = Icons.Filled.HomeWork,
+              iconTint = BrokerIndigo,
+              title = "My Properties",
+              subtitle = "$myListingsCount listed — mark Sold, Rented, or edit status",
+              onClick = onOpenMyProperties,
+              modifier = Modifier.testTag("profile_open_my_properties_row"),
+            )
+            HorizontalDivider(modifier = Modifier.padding(horizontal = 16.dp))
+            ProfileMenuRow(
+              icon = Icons.Filled.CardGiftcard,
+              iconTint = BrokerAmber,
+              title = "Refer & Earn",
+              subtitle =
+                if (referralCode.isNotBlank())
+                  "Code: $referralCode • $referralInstallCount verified installs"
+                else "Share your unique code & win up to ₹5,000",
+              onClick = onOpenReferrals,
+              modifier = Modifier.testTag("profile_open_referrals_row"),
+            )
+            HorizontalDivider(modifier = Modifier.padding(horizontal = 16.dp))
             if (showPremiumOption) {
               ProfileMenuRow(
                 icon = Icons.Filled.WorkspacePremium,
                 iconTint = BrokerPurple,
-                title = "Premium Membership",
+                title = "Premium Pass & Listing Fees",
                 subtitle =
-                  if (isPremiumActive) "7-Day Premium Pass is active"
-                  else "Unlock unlimited verified owner contacts",
+                  if (isPremiumActive) "1-Month Buyer Pass (₹999) is active"
+                  else "₹999 Buyer Pass (10 contacts + Map) & Owner Fees",
                 onClick = onOpenPremium,
                 modifier = Modifier.testTag("profile_open_premium_row"),
               )
@@ -557,10 +781,19 @@ fun ProfileScreen(
             ProfileMenuRow(
               icon = Icons.Filled.Description,
               iconTint = BrokerTeal,
-              title = "Terms & Conditions",
-              subtitle = "Platform guidelines, PII vault & disclaimers",
+              title = "Rules & Regulations",
+              subtitle = "Platform rules, referrals, data safety & RERA",
               onClick = onOpenTerms,
               modifier = Modifier.testTag("profile_open_terms_row"),
+            )
+            HorizontalDivider(modifier = Modifier.padding(horizontal = 16.dp))
+            ProfileMenuRow(
+              icon = Icons.Filled.Policy,
+              iconTint = BrokerBlue,
+              title = stringResource(R.string.menu_privacy_policy),
+              subtitle = stringResource(R.string.privacy_policy_subtitle),
+              onClick = { openPrivacyPolicy(context) },
+              modifier = Modifier.testTag("profile_open_privacy_policy_row"),
             )
           }
         }
@@ -609,6 +842,25 @@ fun ProfileScreen(
             )
           }
         }
+
+        Spacer(Modifier.height(4.dp))
+
+        Text(
+          text = stringResource(R.string.app_version_format, BuildConfig.VERSION_NAME),
+          style = MaterialTheme.typography.labelSmall,
+          fontWeight = FontWeight.Medium,
+          color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.88f),
+          textAlign = TextAlign.Center,
+          modifier = Modifier.fillMaxWidth().testTag("profile_app_version"),
+        )
+
+        Text(
+          text = stringResource(R.string.copyright_notice),
+          style = MaterialTheme.typography.labelSmall,
+          color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.78f),
+          textAlign = TextAlign.Center,
+          modifier = Modifier.fillMaxWidth().testTag("profile_copyright_notice"),
+        )
 
         Spacer(Modifier.height(16.dp))
       }
@@ -705,21 +957,30 @@ private fun ProfileMenuRow(
   }
 }
 
-@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun PremiumScreen(
   membership: PremiumMembership?,
   isSubmitting: Boolean,
-  onActivatePass: (PaymentMethod) -> Unit,
+  onBuyBuyerPass999: (referenceCode: String) -> Unit,
+  onBuyExtraContacts499: (referenceCode: String) -> Unit,
+  onBuyListingCredit: (ListingType, String) -> Unit,
   onBack: () -> Unit,
   onOpenHome: () -> Unit,
   onOpenProfile: () -> Unit,
+  onOpenMyProperties: () -> Unit = {},
+  onOpenReferrals: () -> Unit = {},
   onOpenTerms: () -> Unit,
   onSignOut: () -> Unit,
 ) {
-  val isPremiumActive =
-    membership?.premiumActive == true && membership.expiresAtMillis > System.currentTimeMillis()
-  var selectedMethod by remember { mutableStateOf(PaymentMethod.UPI_VERIFIED) }
+  val isPremiumActive = membership?.isBuyerPassActive() == true
+  val quotaLimit = membership?.effectiveQuotaLimit() ?: 10L
+  val contactsUsed = membership?.contactsUsed ?: 0L
+  val remainingContacts = membership?.remainingContacts() ?: 0L
+  val saleCredits = membership?.saleListingCredits ?: 0L
+  val rentCredits = membership?.rentListingCredits ?: 0L
+  var activePaymentPurpose by remember { mutableStateOf<PaymentPurpose?>(null) }
+
   val expiryFormatted =
     remember(membership?.expiresAtMillis) {
       val exp = membership?.expiresAtMillis ?: 0L
@@ -730,11 +991,30 @@ fun PremiumScreen(
       }
     }
 
+  activePaymentPurpose?.let { purpose ->
+    UpiPaymentDialog(
+      purpose = purpose,
+      isSubmitting = isSubmitting,
+      onDismiss = { activePaymentPurpose = null },
+      onConfirmPayment = { ref ->
+        val selected = activePaymentPurpose
+        activePaymentPurpose = null
+        when (selected) {
+          PaymentPurpose.BUYER_PASS_999 -> onBuyBuyerPass999(ref)
+          PaymentPurpose.EXTRA_CONTACTS_499 -> onBuyExtraContacts499(ref)
+          PaymentPurpose.SALE_LISTING_999 -> onBuyListingCredit(ListingType.SALE, ref)
+          PaymentPurpose.RENT_LISTING_499 -> onBuyListingCredit(ListingType.RENT, ref)
+          null -> Unit
+        }
+      },
+    )
+  }
+
   Scaffold(
     containerColor = MaterialTheme.colorScheme.background,
     topBar = {
       TopAppBar(
-        title = { Text(stringResource(R.string.menu_premium), fontWeight = FontWeight.Bold) },
+        title = { Text("Premium Pass & Fees", fontWeight = FontWeight.Bold) },
         navigationIcon = {
           IconButton(onClick = onBack) {
             Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
@@ -745,6 +1025,8 @@ fun PremiumScreen(
             isPremiumActive = isPremiumActive,
             onOpenHome = onOpenHome,
             onOpenProfile = onOpenProfile,
+            onOpenMyProperties = onOpenMyProperties,
+            onOpenReferrals = onOpenReferrals,
             onOpenPremium = {},
             onOpenTerms = onOpenTerms,
             onSignOut = onSignOut,
@@ -773,7 +1055,35 @@ fun PremiumScreen(
             .verticalScroll(rememberScrollState())
             .padding(20.dp),
       ) {
-        // Hero Premium Banner
+        // Payment Schedule Notice Banner
+        Surface(
+          color = BrokerAmber.copy(alpha = 0.14f),
+          shape = RoundedCornerShape(12.dp),
+          border = BorderStroke(1.dp, BrokerAmber.copy(alpha = 0.45f)),
+          modifier = Modifier.fillMaxWidth().testTag("premium_schedule_banner"),
+        ) {
+          Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+            modifier = Modifier.fillMaxWidth().padding(12.dp),
+          ) {
+            Icon(
+              imageVector = Icons.Filled.Info,
+              contentDescription = null,
+              tint = BrokerAmber,
+              modifier = Modifier.size(20.dp),
+            )
+            Text(
+              text = PremiumSchedule.scheduleSummaryText(),
+              style = MaterialTheme.typography.bodySmall,
+              fontWeight = FontWeight.Medium,
+              color = MaterialTheme.colorScheme.onSurface,
+              lineHeight = 18.sp,
+            )
+          }
+        }
+
+        // Hero 1-Month Buyer & Renter Pass (₹999)
         Card(
           shape = RoundedCornerShape(18.dp),
           elevation = CardDefaults.cardElevation(defaultElevation = 4.dp),
@@ -810,7 +1120,7 @@ fun PremiumScreen(
                   shape = RoundedCornerShape(20.dp),
                 ) {
                   Text(
-                    text = if (isPremiumActive) "PASS ACTIVE" else "BEST VALUE",
+                    text = if (isPremiumActive) "PASS ACTIVE" else "1-MONTH BUYER PASS",
                     fontSize = 11.sp,
                     fontWeight = FontWeight.Bold,
                     color = Color.White,
@@ -820,8 +1130,8 @@ fun PremiumScreen(
               }
 
               Text(
-                text = "7-Day Premium Pass",
-                fontSize = 24.sp,
+                text = "1-Month Buyer & Renter Pass",
+                fontSize = 23.sp,
                 fontWeight = FontWeight.Bold,
                 color = Color.White,
               )
@@ -835,37 +1145,47 @@ fun PremiumScreen(
                 )
                 Spacer(Modifier.width(8.dp))
                 Text(
-                  text = "/ 7 days unlimited access",
-                  fontSize = 14.sp,
-                  color = Color.White.copy(alpha = 0.88f),
+                  text = "/ 1 month • Map + 10 Owner Contacts",
+                  fontSize = 13.5.sp,
+                  color = Color.White.copy(alpha = 0.9f),
                   modifier = Modifier.padding(bottom = 5.dp),
                 )
               }
 
-              val activeMembership = membership?.takeIf { isPremiumActive }
-              if (activeMembership != null) {
+              if (isPremiumActive && membership != null) {
+                val progress = (contactsUsed.toFloat() / quotaLimit.toFloat()).coerceIn(0f, 1f)
                 Surface(
                   color = Color.White.copy(alpha = 0.16f),
                   shape = RoundedCornerShape(10.dp),
                   modifier = Modifier.fillMaxWidth().testTag("premium_active_details"),
                 ) {
                   Column(
-                    verticalArrangement = Arrangement.spacedBy(2.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
                     modifier = Modifier.padding(12.dp),
                   ) {
-                    Text(
-                      text = "Active Plan: ${activeMembership.planName}",
-                      fontSize = 13.sp,
-                      fontWeight = FontWeight.SemiBold,
-                      color = Color.White,
-                    )
-                    if (activeMembership.referenceCode.isNotBlank()) {
+                    Row(
+                      horizontalArrangement = Arrangement.SpaceBetween,
+                      modifier = Modifier.fillMaxWidth(),
+                    ) {
                       Text(
-                        text = "Reference: ${activeMembership.referenceCode}",
-                        fontSize = 12.sp,
-                        color = Color.White.copy(alpha = 0.9f),
+                        text = "Monthly Contacts Used",
+                        fontSize = 12.5.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = Color.White,
+                      )
+                      Text(
+                        text = "$contactsUsed / $quotaLimit ($remainingContacts left)",
+                        fontSize = 12.5.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = Color.White,
                       )
                     }
+                    LinearProgressIndicator(
+                      progress = { progress },
+                      color = Color(0xFF69F0AE),
+                      trackColor = Color.White.copy(alpha = 0.25f),
+                      modifier = Modifier.fillMaxWidth().height(7.dp).clip(RoundedCornerShape(999.dp)),
+                    )
                     if (expiryFormatted.isNotBlank()) {
                       Text(
                         text = "Valid until: $expiryFormatted",
@@ -874,6 +1194,159 @@ fun PremiumScreen(
                       )
                     }
                   }
+                }
+              }
+
+              Button(
+                onClick = { activePaymentPurpose = PaymentPurpose.BUYER_PASS_999 },
+                enabled = !isSubmitting,
+                colors = ButtonDefaults.buttonColors(containerColor = Color.White, contentColor = BrokerIndigo),
+                shape = RoundedCornerShape(12.dp),
+                modifier = Modifier.fillMaxWidth().height(50.dp).testTag("premium_activate_button"),
+              ) {
+                Icon(Icons.Filled.AccountBalanceWallet, contentDescription = null)
+                Spacer(Modifier.width(8.dp))
+                Text(
+                  text =
+                    if (isPremiumActive) "Renew 1-Month Buyer Pass (₹999 UPI)"
+                    else "Buy 1-Month Buyer Pass (₹999 UPI)",
+                  fontWeight = FontWeight.Bold,
+                )
+              }
+            }
+          }
+        }
+
+        // Extra 10 Contacts Top-Up Card (₹499)
+        Card(
+          shape = RoundedCornerShape(14.dp),
+          colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+          elevation = CardDefaults.cardElevation(defaultElevation = 2.dp),
+          modifier = Modifier.fillMaxWidth().testTag("premium_extra_contacts_card"),
+        ) {
+          Column(
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+            modifier = Modifier.fillMaxWidth().padding(18.dp),
+          ) {
+            Text(
+              text = "Need More Than 10 Owner Contacts?",
+              style = MaterialTheme.typography.titleMedium,
+              fontWeight = FontWeight.Bold,
+              color = BrokerIndigo,
+            )
+            Text(
+              text =
+                "Within your active 1-month pass, you can view up to 10 owner contacts. To unlock more owner contacts in the same month, pay ₹499 via UPI for +10 extra contacts.",
+              style = MaterialTheme.typography.bodySmall,
+              color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            Button(
+              onClick = { activePaymentPurpose = PaymentPurpose.EXTRA_CONTACTS_499 },
+              enabled = isPremiumActive && !isSubmitting,
+              colors = ButtonDefaults.buttonColors(containerColor = BrokerBlue),
+              shape = RoundedCornerShape(10.dp),
+              modifier = Modifier.fillMaxWidth().height(48.dp).testTag("premium_topup_499_button"),
+            ) {
+              Text(
+                text =
+                  if (isPremiumActive) "Pay ₹499 for +10 Extra Contacts"
+                  else "Requires Active ₹999 Buyer Pass First",
+                fontWeight = FontWeight.Bold,
+              )
+            }
+          }
+        }
+
+        // Owner Compulsory Listing Fee Cards (₹999 Sale / ₹499 Rent & Heavy Deposit)
+        Card(
+          shape = RoundedCornerShape(14.dp),
+          colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+          elevation = CardDefaults.cardElevation(defaultElevation = 2.dp),
+          modifier = Modifier.fillMaxWidth().testTag("owner_listing_fees_card"),
+        ) {
+          Column(
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+            modifier = Modifier.fillMaxWidth().padding(18.dp),
+          ) {
+            Text(
+              text = "Owner Property Listing Fees (Compulsory)",
+              style = MaterialTheme.typography.titleMedium,
+              fontWeight = FontWeight.Bold,
+              color = BrokerIndigo,
+            )
+            Text(
+              text = "Official UPI: ${UpiPaymentHelper.MERCHANT_NAME} (${UpiPaymentHelper.UPI_ID})",
+              style = MaterialTheme.typography.labelMedium,
+              color = BrokerGreen,
+              fontWeight = FontWeight.SemiBold,
+            )
+
+            Surface(
+              color = BrokerBlue.copy(alpha = 0.08f),
+              shape = RoundedCornerShape(12.dp),
+              modifier = Modifier.fillMaxWidth(),
+            ) {
+              Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+                modifier = Modifier.fillMaxWidth().padding(12.dp),
+              ) {
+                Column(modifier = Modifier.weight(1f)) {
+                  Text(
+                    text = "Sell Property Listing — ₹999",
+                    fontWeight = FontWeight.Bold,
+                    color = BrokerIndigo,
+                    fontSize = 14.5.sp,
+                  )
+                  Text(
+                    text = "Available Sale credits: $saleCredits",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                  )
+                }
+                Button(
+                  onClick = { activePaymentPurpose = PaymentPurpose.SALE_LISTING_999 },
+                  enabled = !isSubmitting,
+                  colors = ButtonDefaults.buttonColors(containerColor = BrokerIndigo),
+                  shape = RoundedCornerShape(10.dp),
+                  modifier = Modifier.height(48.dp).testTag("buy_sale_credit_999_button"),
+                ) {
+                  Text("Pay ₹999", fontWeight = FontWeight.Bold)
+                }
+              }
+            }
+
+            Surface(
+              color = BrokerPurple.copy(alpha = 0.08f),
+              shape = RoundedCornerShape(12.dp),
+              modifier = Modifier.fillMaxWidth(),
+            ) {
+              Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+                modifier = Modifier.fillMaxWidth().padding(12.dp),
+              ) {
+                Column(modifier = Modifier.weight(1f)) {
+                  Text(
+                    text = "Rent / Heavy Deposit Listing — ₹499",
+                    fontWeight = FontWeight.Bold,
+                    color = BrokerPurple,
+                    fontSize = 14.5.sp,
+                  )
+                  Text(
+                    text = "Available Rent / Deposit credits: $rentCredits",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                  )
+                }
+                Button(
+                  onClick = { activePaymentPurpose = PaymentPurpose.RENT_LISTING_499 },
+                  enabled = !isSubmitting,
+                  colors = ButtonDefaults.buttonColors(containerColor = BrokerPurple),
+                  shape = RoundedCornerShape(10.dp),
+                  modifier = Modifier.height(48.dp).testTag("buy_rent_credit_499_button"),
+                ) {
+                  Text("Pay ₹499", fontWeight = FontWeight.Bold)
                 }
               }
             }
@@ -892,102 +1365,29 @@ fun PremiumScreen(
             modifier = Modifier.fillMaxWidth().padding(18.dp),
           ) {
             Text(
-              text = "Premium Benefits",
+              text = "What Your ₹999 1-Month Pass Includes",
               style = MaterialTheme.typography.titleMedium,
               fontWeight = FontWeight.Bold,
+            )
+            PremiumBenefitRow(
+              icon = Icons.Filled.Map,
+              title = "Exact Map Showing Unlocked",
+              description = "View property map pins and open turn-by-turn directions for Sale, Rent, and Heavy Deposit listings.",
             )
             PremiumBenefitRow(
               icon = Icons.Filled.LockOpen,
-              title = "Unlimited Contact Unlocks",
-              description = "Reveal direct owner phone numbers & WhatsApp across Sale, Rent, and Heavy Deposit.",
+              title = "10 Verified Owner Contacts / Month",
+              description = "Unlock direct Call & WhatsApp access for up to 10 owners in 30 days. Need more? Add +10 anytime for ₹499.",
             )
             PremiumBenefitRow(
               icon = Icons.Filled.VerifiedUser,
-              title = "Zero-Trust PII Vault Access",
-              description = "Verified owner details protected against spam and unlocked instantly.",
-            )
-            PremiumBenefitRow(
-              icon = Icons.Filled.Forum,
-              title = "Direct In-App Chat",
-              description = "Message property owners and brokers directly with instant thread sync.",
-            )
-            PremiumBenefitRow(
-              icon = Icons.Filled.AutoAwesome,
-              title = "AI Property Assistant Included",
-              description = "Use smart price benchmarks, EMI breakdowns, and neighborhood insights.",
+              title = "Zero-Trust PII Vault Protection",
+              description = "Owner phone numbers stay hidden from unverified visitors and unlock securely inside your account.",
             )
           }
         }
 
-        // Payment Method & Activation Card
-        Card(
-          shape = RoundedCornerShape(14.dp),
-          colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-          elevation = CardDefaults.cardElevation(defaultElevation = 2.dp),
-          modifier = Modifier.fillMaxWidth(),
-        ) {
-          Column(
-            verticalArrangement = Arrangement.spacedBy(12.dp),
-            modifier = Modifier.fillMaxWidth().padding(18.dp),
-          ) {
-            Text(
-              text = "Select Verification Method",
-              style = MaterialTheme.typography.titleMedium,
-              fontWeight = FontWeight.Bold,
-            )
-            FlowRow(
-              horizontalArrangement = Arrangement.spacedBy(8.dp),
-              verticalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-              PaymentMethod.entries.forEach { method ->
-                FilterChip(
-                  selected = selectedMethod == method,
-                  onClick = { selectedMethod = method },
-                  label = { Text(method.label) },
-                  colors =
-                    FilterChipDefaults.filterChipColors(
-                      selectedContainerColor = BrokerPurple,
-                      selectedLabelColor = Color.White,
-                    ),
-                )
-              }
-            }
-
-            Button(
-              onClick = { onActivatePass(selectedMethod) },
-              enabled = !isSubmitting,
-              colors = ButtonDefaults.buttonColors(containerColor = BrokerPurple),
-              shape = RoundedCornerShape(12.dp),
-              modifier = Modifier.fillMaxWidth().height(54.dp).testTag("premium_activate_button"),
-            ) {
-              if (isSubmitting) {
-                CircularProgressIndicator(
-                  color = Color.White,
-                  strokeWidth = 2.dp,
-                  modifier = Modifier.size(20.dp),
-                )
-              } else {
-                Icon(Icons.Filled.WorkspacePremium, contentDescription = null)
-                Spacer(Modifier.width(8.dp))
-                Text(
-                  text =
-                    if (isPremiumActive) "Renew 7-Day Premium Pass (₹999)"
-                    else "Activate 7-Day Premium Pass (₹999)",
-                  fontWeight = FontWeight.Bold,
-                  fontSize = 15.sp,
-                )
-              }
-            }
-
-            Text(
-              text = "Compare: Single contact unlock is ₹1,000 per listing, while the 7-Day Premium Pass unlocks unlimited contacts for ₹999.",
-              style = MaterialTheme.typography.bodySmall,
-              color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-          }
-        }
-
-        // Link to Terms
+        // Link to Rules & Regulations
         OutlinedButton(
           onClick = onOpenTerms,
           shape = RoundedCornerShape(12.dp),
@@ -995,7 +1395,7 @@ fun PremiumScreen(
         ) {
           Icon(Icons.Filled.Description, contentDescription = null, tint = BrokerTeal)
           Spacer(Modifier.width(8.dp))
-          Text("Read Premium Terms & Conditions", color = BrokerIndigo, fontWeight = FontWeight.SemiBold)
+          Text("Read Payment Rules & Regulations", color = BrokerIndigo, fontWeight = FontWeight.SemiBold)
         }
 
         Spacer(Modifier.height(16.dp))
@@ -1057,45 +1457,45 @@ private val propertyBrokerTerms =
   listOf(
     TermsClause(
       number = "1",
-      heading = "Acceptance of Terms",
+      heading = "Acceptance of Rules & Regulations",
       body =
-        "By accessing or using Property Broker to list, search, map, favorite, or inquire about Sale, Buy, Rent, or Heavy Deposit properties, you agree to comply with these Terms & Conditions and all applicable local real-estate regulations.",
+        "By registering on or using Property Broker to list, search, map, favorite, refer friends, or inquire about Sale, Buy, Rent, or Heavy Deposit properties, you agree to strictly follow these Rules, Regulations & Terms and all applicable real-estate laws.",
     ),
     TermsClause(
       number = "2",
-      heading = "Listing Accuracy & Media Standards",
+      heading = "100% Free Property Listing & Access",
       body =
-        "Property owners and brokers must provide accurate pricing, area (sq.ft), property category (Apartment, Villa, Shop, Gala, Office, Commercial, or Plot), location details, and genuine property photos (1–10 images, total media up to 8 MB). Misleading, duplicate, or fraudulent listings may be closed or removed without notice.",
+        "Property Broker is completely free for owners, brokers, buyers, and renters. There are no compulsory listing fees, no Premium subscription passes, and no scheduled paid-plan lockouts. You can list Sale, Rent, and Heavy Deposit properties, view property map locations, and connect directly with owners at zero cost.",
     ),
     TermsClause(
       number = "3",
-      heading = "Zero-Trust PII Vault & Contact Privacy",
+      heading = "AI Smart Paste & Listing Accuracy",
       body =
-        "Owner phone numbers, emails, and WhatsApp contacts are protected inside our contact vault and revealed only when unlocked via a single-contact unlock or an active 7-Day Premium Pass. Users may use unlocked details strictly for legitimate property inquiries and must not resell or spam contact information.",
+        "Owners and brokers may use the built-in AI Smart Paste tool to copy property details from WhatsApp or other sources and auto-fill listing fields. You remain responsible for reviewing all AI-sorted values (price, area, address, Pin Code, City, State, and contact number) and ensuring media (0–5 photos and optional walkthrough video up to 8 MB total) is genuine before saving.",
     ),
     TermsClause(
       number = "4",
+      heading = "Sold, Rented & Closed Status Updates",
+      body =
+        "Once a property is sold, rented out, or leased on heavy deposit, the owner must promptly update its status to Sold, Rented, Heavy Deposit Done, or Closed from My Properties so buyers and renters always see accurate availability.",
+    ),
+    TermsClause(
+      number = "5",
+      heading = "App Referral Program & Fair-Use Tracking",
+      body =
+        "Every registered user receives a unique referral code. New users may enter a friend's referral code once at installation/Sign Up (self-referrals are blocked). Valid app installs per referral code are verified and tracked by the Admin for promotional reward slabs (starting ₹1 per valid referral up to ₹5,000 mega reward at 500 referrals, subject to Admin verification).",
+    ),
+    TermsClause(
+      number = "6",
       heading = "RERA & Platform Disclaimer",
       body =
         "Property Broker operates solely as an online intermediary and technology listing platform connecting property owners, real estate agents, and prospective buyers/tenants. We do not act as a real estate broker, developer, or agent, nor do we verify, endorse, or guarantee the accuracy, legality, or RERA registration status of any property listed on this platform. Prospective buyers and tenants are strongly advised to independently verify all property titles, approvals, and RERA registration details directly on the official state RERA portal (such as maharera.maharashtra.gov.in) before making any financial commitment or transaction.",
     ),
     TermsClause(
-      number = "5",
-      heading = "Premium Pass & Unlock Policy",
-      body =
-        "The 7-Day Premium Pass provides unlimited verified owner contact unlocks for 7 continuous days (168 hours) from activation. Active plan status, reference code, and expiry timestamp remain visible inside your Profile and Premium screens.",
-    ),
-    TermsClause(
-      number = "6",
-      heading = "AI Property Assistant Disclaimer",
-      body =
-        "Price estimates, EMI projections, rental yield comparisons, and listing descriptions produced by the AI Property Assistant are automated informational aids only and do not constitute binding financial, tax, or legal advice.",
-    ),
-    TermsClause(
       number = "7",
-      heading = "Account Security & Data Control",
+      heading = "Account Security, PII Vault & Data Control",
       body =
-        "Cloud-synced accounts use Google Sign-In for authentication. You are responsible for safeguarding access to your device and account, and you may manage your listings or sign out at any time from the Profile or top-right menu.",
+        "Accounts use verified Google Sign-In and Zero-Trust Firestore rules. Owner phone numbers may only be used for genuine property inquiries—spamming, scraping, or reselling owner contacts will result in permanent account suspension.",
     ),
   )
 
@@ -1103,12 +1503,14 @@ private val propertyBrokerTerms =
 @Composable
 fun TermsAndConditionsScreen(
   isPremiumActive: Boolean,
-  showPremiumOption: Boolean = PremiumSchedule.isPremiumFeatureEnabled(),
+  showPremiumOption: Boolean = PremiumSchedule.isPaymentSystemLive(),
   requireAcceptance: Boolean = false,
   onAcceptTerms: () -> Unit = {},
   onBack: () -> Unit,
   onOpenHome: () -> Unit,
   onOpenProfile: () -> Unit,
+  onOpenMyProperties: () -> Unit = {},
+  onOpenReferrals: () -> Unit = {},
   onOpenPremium: () -> Unit,
   onSignOut: () -> Unit,
 ) {
@@ -1121,7 +1523,7 @@ fun TermsAndConditionsScreen(
         title = {
           Text(
             stringResource(
-              if (requireAcceptance) R.string.terms_gate_title else R.string.menu_terms_conditions
+              if (requireAcceptance) R.string.terms_gate_title else R.string.menu_rules_regulations
             ),
             fontWeight = FontWeight.Bold,
           )
@@ -1151,6 +1553,8 @@ fun TermsAndConditionsScreen(
               showPremiumOption = showPremiumOption,
               onOpenHome = onOpenHome,
               onOpenProfile = onOpenProfile,
+              onOpenMyProperties = onOpenMyProperties,
+              onOpenReferrals = onOpenReferrals,
               onOpenPremium = onOpenPremium,
               onOpenTerms = {},
               onSignOut = onSignOut,
@@ -1380,13 +1784,62 @@ fun TermsAndConditionsScreen(
           }
         }
 
-        val visibleTerms =
-          remember(showPremiumOption) {
-            val filtered =
-              if (showPremiumOption) propertyBrokerTerms
-              else propertyBrokerTerms.filterNot { it.heading.contains("Premium", ignoreCase = true) }
-            filtered.mapIndexed { idx, clause -> clause.copy(number = (idx + 1).toString()) }
+        // Official Privacy Policy Card
+        Surface(
+          color = BrokerBlue.copy(alpha = 0.08f),
+          shape = RoundedCornerShape(14.dp),
+          border = BorderStroke(1.dp, BrokerBlue.copy(alpha = 0.35f)),
+          modifier = Modifier.fillMaxWidth().testTag("terms_privacy_policy_card"),
+        ) {
+          Column(
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+            modifier = Modifier.fillMaxWidth().padding(16.dp),
+          ) {
+            Row(
+              verticalAlignment = Alignment.CenterVertically,
+              horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+              Icon(
+                imageVector = Icons.Filled.Policy,
+                contentDescription = null,
+                tint = BrokerBlue,
+                modifier = Modifier.size(20.dp),
+              )
+              Text(
+                text = stringResource(R.string.privacy_policy_card_title),
+                style = MaterialTheme.typography.titleSmall,
+                fontWeight = FontWeight.Bold,
+                color = MaterialTheme.colorScheme.onSurface,
+              )
+            }
+            Text(
+              text = stringResource(R.string.privacy_policy_card_body),
+              style = MaterialTheme.typography.bodySmall,
+              color = MaterialTheme.colorScheme.onSurfaceVariant,
+              lineHeight = 19.sp,
+            )
+            TextButton(
+              onClick = { openPrivacyPolicy(termsContext) },
+              modifier = Modifier.testTag("terms_privacy_policy_link"),
+            ) {
+              Icon(
+                imageVector = Icons.AutoMirrored.Filled.OpenInNew,
+                contentDescription = null,
+                tint = BrokerBlue,
+                modifier = Modifier.size(16.dp),
+              )
+              Spacer(Modifier.width(6.dp))
+              Text(
+                text = stringResource(R.string.privacy_policy_open_label),
+                color = BrokerBlue,
+                fontWeight = FontWeight.SemiBold,
+                fontSize = 13.sp,
+              )
+            }
           }
+        }
+
+        val visibleTerms = remember { propertyBrokerTerms }
 
         visibleTerms.forEach { clause ->
           Card(
@@ -1471,6 +1924,25 @@ fun TermsAndConditionsScreen(
             Text("Back to Home", fontWeight = FontWeight.Bold)
           }
         }
+
+        Spacer(Modifier.height(4.dp))
+
+        Text(
+          text = stringResource(R.string.app_version_format, BuildConfig.VERSION_NAME),
+          style = MaterialTheme.typography.labelSmall,
+          fontWeight = FontWeight.Medium,
+          color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.88f),
+          textAlign = TextAlign.Center,
+          modifier = Modifier.fillMaxWidth().testTag("terms_app_version"),
+        )
+
+        Text(
+          text = stringResource(R.string.copyright_notice),
+          style = MaterialTheme.typography.labelSmall,
+          color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.78f),
+          textAlign = TextAlign.Center,
+          modifier = Modifier.fillMaxWidth().testTag("terms_copyright_notice"),
+        )
 
         Spacer(Modifier.height(16.dp))
       }

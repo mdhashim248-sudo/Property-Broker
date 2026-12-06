@@ -48,6 +48,7 @@ import com.example.data.PremiumSchedule
 import com.example.data.PropertyAlertMatcher
 import com.example.data.PropertyLocalNotifier
 import com.example.data.PropertyRepository
+import com.example.data.ReferralInstallStore
 import com.example.data.SavedPropertyAlert
 import com.example.data.TermsAcceptanceStore
 import com.example.data.UiState
@@ -66,17 +67,21 @@ import com.example.ui.screens.ChatsListScreen
 import com.example.ui.screens.ExplorePropertiesScreen
 import com.example.ui.screens.HeavyDepositOptionsScreen
 import com.example.ui.screens.HomeDashboardScreen
+import com.example.ui.screens.MyPropertiesScreen
 import com.example.ui.screens.NotificationsScreen
 import com.example.ui.screens.PremiumScreen
 import com.example.ui.screens.ProfileScreen
 import com.example.ui.screens.PropertyDetailScreen
+import com.example.ui.screens.ReferralScreen
 import com.example.ui.screens.RentOptionsScreen
+import com.example.ui.screens.SuspendedAccountScreen
 import com.example.ui.screens.TermsAndConditionsScreen
 import com.example.ui.theme.PropertyBrokerTheme
 import com.example.ui.viewmodel.ChatViewModel
 import com.example.ui.viewmodel.MarketplaceViewModel
 import com.example.ui.viewmodel.PropertyAiViewModel
 import com.example.ui.viewmodel.PropertyDetailViewModel
+import com.example.ui.viewmodel.PropertySmartParseViewModel
 import com.google.firebase.Firebase
 import com.google.firebase.FirebaseApp
 import com.google.firebase.auth.FirebaseUser
@@ -91,18 +96,21 @@ object Routes {
   const val RENT_OPTIONS = "rent_options"
   const val HEAVY_DEPOSIT_OPTIONS = "heavy_deposit_options"
   const val PROPERTY_LIST = "property_list/{mode}"
-  const val ADD_PROPERTY = "add_property/{listingType}"
+  const val ADD_PROPERTY = "add_property/{listingType}?aiPaste={aiPaste}"
   const val PROPERTY_DETAIL = "property_detail/{propertyId}"
   const val CHATS = "chats"
   const val CHAT_THREAD = "chat_thread/{chatId}"
   const val AI_ASSISTANT = "ai_assistant"
   const val NOTIFICATIONS = "notifications"
   const val PROFILE = "profile"
+  const val MY_PROPERTIES = "my_properties"
+  const val REFERRALS = "referrals"
   const val PREMIUM = "premium"
   const val TERMS = "terms"
 
   fun propertyList(mode: String) = "property_list/$mode"
-  fun addProperty(type: ListingType) = "add_property/${type.name}"
+  fun addProperty(type: ListingType, expandAiPaste: Boolean = false) =
+    "add_property/${type.name}?aiPaste=$expandAiPaste"
   fun propertyDetail(propertyId: String) = "property_detail/$propertyId"
   fun chatThread(chatId: String) = "chat_thread/$chatId"
 }
@@ -159,16 +167,25 @@ fun AppNavigation(
 
   var pendingSignUpName by remember { mutableStateOf<String?>(null) }
   var pendingSignUpPhone by remember { mutableStateOf<String?>(null) }
+  var pendingSignUpCity by remember { mutableStateOf<String?>(null) }
+  var pendingSignUpState by remember { mutableStateOf<String?>(null) }
+  var pendingSignUpPinCode by remember { mutableStateOf<String?>(null) }
   val notificationStore = remember(context) { LocalNotificationStore(context) }
   val termsAcceptanceStore = remember(context) { TermsAcceptanceStore(context) }
+  val referralInstallStore = remember(context) { ReferralInstallStore(context) }
   val gateScope = rememberCoroutineScope()
   val gateCredentialManager = remember(context) { CredentialManager.create(context) }
 
   if (user == null) {
     AuthScreen(
-      onAuthSuccess = { name, phone ->
+      initialReferralCode = referralInstallStore.getPendingReferralCode(),
+      onAuthSuccess = { name, phone, refCode, city, stateName, pinCode ->
         if (!name.isNullOrBlank()) pendingSignUpName = name
         if (!phone.isNullOrBlank()) pendingSignUpPhone = phone
+        if (!refCode.isNullOrBlank()) referralInstallStore.savePendingReferralCode(refCode)
+        if (!city.isNullOrBlank()) pendingSignUpCity = city
+        if (!stateName.isNullOrBlank()) pendingSignUpState = stateName
+        if (!pinCode.isNullOrBlank()) pendingSignUpPinCode = pinCode
       },
     )
   } else {
@@ -188,11 +205,16 @@ fun AppNavigation(
           onBack = {},
           onOpenHome = {},
           onOpenProfile = {},
+          onOpenMyProperties = {},
+          onOpenReferrals = {},
           onOpenPremium = {},
           onSignOut = {
             notificationStore.resetWatchBaselines()
             pendingSignUpName = null
             pendingSignUpPhone = null
+            pendingSignUpCity = null
+            pendingSignUpState = null
+            pendingSignUpPinCode = null
             signOutUser(gateCredentialManager, gateScope)
           },
         )
@@ -201,14 +223,21 @@ fun AppNavigation(
           user = user,
           preferredName = pendingSignUpName,
           preferredPhone = pendingSignUpPhone.orEmpty(),
+          preferredCity = pendingSignUpCity,
+          preferredState = pendingSignUpState,
+          preferredPinCode = pendingSignUpPinCode,
           notificationStore = notificationStore,
           termsAcceptanceStore = termsAcceptanceStore,
+          referralInstallStore = referralInstallStore,
           pendingDeepLink = pendingDeepLink,
           onConsumeDeepLink = onConsumeDeepLink,
           onSignOutCleanup = {
             notificationStore.resetWatchBaselines()
             pendingSignUpName = null
             pendingSignUpPhone = null
+            pendingSignUpCity = null
+            pendingSignUpState = null
+            pendingSignUpPinCode = null
           },
         )
       }
@@ -221,8 +250,12 @@ private fun AuthenticatedShell(
   user: FirebaseUser,
   preferredName: String?,
   preferredPhone: String,
+  preferredCity: String?,
+  preferredState: String?,
+  preferredPinCode: String?,
   notificationStore: LocalNotificationStore,
   termsAcceptanceStore: TermsAcceptanceStore,
+  referralInstallStore: ReferralInstallStore,
   pendingDeepLink: NotificationDeepLink?,
   onConsumeDeepLink: () -> Unit,
   onSignOutCleanup: () -> Unit,
@@ -249,8 +282,17 @@ private fun AuthenticatedShell(
         },
     )
 
-  LaunchedEffect(user.uid, preferredName) {
-    marketplaceViewModel.ensureProfile(user, preferredDisplayName = preferredName)
+  LaunchedEffect(user.uid, preferredName, preferredCity, preferredState) {
+    val pendingRef = referralInstallStore.getPendingReferralCode().ifBlank { null }
+    marketplaceViewModel.ensureProfile(
+      user = user,
+      preferredDisplayName = preferredName,
+      pendingReferralCode = pendingRef,
+      preferredCity = preferredCity,
+      preferredState = preferredState,
+      preferredPinCode = preferredPinCode,
+      onReferralApplied = { referralInstallStore.clearPendingReferralCode() },
+    )
   }
 
   val userProfile by marketplaceViewModel.userProfile.collectAsStateWithLifecycle()
@@ -263,6 +305,8 @@ private fun AuthenticatedShell(
   val favoriteIds by marketplaceViewModel.favoriteIds.collectAsStateWithLifecycle()
   val unlockedIds by marketplaceViewModel.unlockedPropertyIds.collectAsStateWithLifecycle()
   val membership by marketplaceViewModel.membership.collectAsStateWithLifecycle()
+  val myReferralCodeInfo by marketplaceViewModel.myReferralCodeInfo.collectAsStateWithLifecycle()
+  val myReferrals by marketplaceViewModel.myReferrals.collectAsStateWithLifecycle()
   val myChatsState by marketplaceViewModel.myChatsState.collectAsStateWithLifecycle()
   val filter by marketplaceViewModel.filter.collectAsStateWithLifecycle()
   val actionBanner by marketplaceViewModel.actionBanner.collectAsStateWithLifecycle()
@@ -275,17 +319,17 @@ private fun AuthenticatedShell(
   var isDeletingAccount by remember { mutableStateOf(false) }
 
   val isPremiumActive =
-    remember(membership) {
-      membership?.premiumActive == true && membership!!.expiresAtMillis > System.currentTimeMillis()
-    }
-  val showPremiumOption = remember { PremiumSchedule.isPremiumFeatureEnabled() }
-  val requiresPremiumToAdd =
-    remember(isPremiumActive) { !PremiumSchedule.canAddProperty(isPremiumActive) }
+    remember(membership) { membership?.isBuyerPassActive() == true }
+  val showPremiumOption = remember { PremiumSchedule.isPaymentSystemLive() }
   val activeAlertCount by remember { derivedStateOf { savedAlerts.count { it.enabled } } }
   val unreadAlertCount by remember { derivedStateOf { recentAlerts.count { !it.isRead } } }
   val myListingsCount by remember {
     derivedStateOf { (myPropertiesState as? UiState.Success)?.data?.size ?: 0 }
   }
+  val myReferralInstallCount =
+    remember(myReferralCodeInfo, myReferrals) {
+      maxOf(myReferralCodeInfo?.installCount ?: 0L, myReferrals.size.toLong())
+    }
 
   val aiViewModel: PropertyAiViewModel = viewModel(key = "${user.uid}_ai_vm")
   var homeSearchQuery by remember { mutableStateOf("") }
@@ -394,6 +438,14 @@ private fun AuthenticatedShell(
     }
   }
 
+  if (userProfile?.isSuspended == true) {
+    SuspendedAccountScreen(
+      userEmail = userEmail,
+      onSignOut = performSignOut,
+    )
+    return
+  }
+
   Scaffold(
     contentWindowInsets = WindowInsets(0, 0, 0, 0),
     snackbarHost = { SnackbarHost(snackbarHostState) },
@@ -460,6 +512,9 @@ private fun AuthenticatedShell(
               navController.navigate(Routes.propertyList("SEARCH"))
             },
             onOpenAiTool = { navigateSingleTop(Routes.AI_ASSISTANT) },
+            onOpenAiSmartAdd = {
+              navController.navigate(Routes.addProperty(ListingType.SALE, expandAiPaste = true))
+            },
             onOpenAlerts = { navigateSingleTop(Routes.NOTIFICATIONS) },
             onOpenSaleList = {
               marketplaceViewModel.resetFilters()
@@ -485,6 +540,8 @@ private fun AuthenticatedShell(
             onOpenChats = { navigateSingleTop(Routes.CHATS) },
             onOpenHome = { navController.popBackStack(Routes.HOME, inclusive = false) },
             onOpenProfile = { navigateSingleTop(Routes.PROFILE) },
+            onOpenMyProperties = { navigateSingleTop(Routes.MY_PROPERTIES) },
+            onOpenReferrals = { navigateSingleTop(Routes.REFERRALS) },
             onOpenPremium = { navigateSingleTop(Routes.PREMIUM) },
             onOpenTerms = { navigateSingleTop(Routes.TERMS) },
             onSignOut = performSignOut,
@@ -585,6 +642,7 @@ private fun AuthenticatedShell(
             onOpenPropertyDetail = { propertyId ->
               navController.navigate(Routes.propertyDetail(propertyId))
             },
+            onOpenPremium = { navigateSingleTop(Routes.PREMIUM) },
             onAddProperty = {
               val addType =
                 if (mode == "HEAVY_DEPOSIT") ListingType.HEAVY_DEPOSIT else ListingType.SALE
@@ -595,17 +653,42 @@ private fun AuthenticatedShell(
 
         composable(
           route = Routes.ADD_PROPERTY,
-          arguments = listOf(navArgument("listingType") { type = NavType.StringType }),
+          arguments =
+            listOf(
+              navArgument("listingType") { type = NavType.StringType },
+              navArgument("aiPaste") {
+                type = NavType.BoolType
+                defaultValue = false
+              },
+            ),
         ) { entry ->
           val listingType =
             ListingType.fromRaw(entry.arguments?.getString("listingType"))
+          val expandAiPaste = entry.arguments?.getBoolean("aiPaste") ?: false
+          val smartParseViewModel: PropertySmartParseViewModel = viewModel(entry)
+          val smartParseState by smartParseViewModel.uiState.collectAsStateWithLifecycle()
+          val requiresGate =
+            remember(listingType, membership) {
+              !PremiumSchedule.canAddProperty(listingType, membership)
+            }
           AddPropertyScreen(
             listingType = listingType,
             defaultOwnerName = displayName,
             defaultPhone = preferredPhone,
             defaultEmail = userEmail,
             isSubmitting = isSubmitting,
-            requiresPremiumGate = requiresPremiumToAdd,
+            requiresPremiumGate = requiresGate,
+            smartParseState = smartParseState,
+            expandAiSmartPaste = expandAiPaste,
+            onParseSmartText = smartParseViewModel::parseRawPropertyText,
+            onResetSmartParse = smartParseViewModel::resetState,
+            onPayListingFee = { refCode, onPaidSuccess ->
+              marketplaceViewModel.purchaseListingCredit(
+                listingType = listingType,
+                referenceCode = refCode,
+                onSuccess = { onPaidSuccess() },
+              )
+            },
             onOpenPremium = { navigateSingleTop(Routes.PREMIUM) },
             onBack = { navController.popBackStack() },
             onSubmit = {
@@ -630,7 +713,12 @@ private fun AuthenticatedShell(
               depositAmount,
               monthlyRent,
               buildingAge,
-              hasLift ->
+              hasLift,
+              pinCode,
+              city,
+              state,
+              videoChunks,
+              videoMimeType ->
               marketplaceViewModel.createProperty(
                 title = title,
                 description = description,
@@ -654,6 +742,11 @@ private fun AuthenticatedShell(
                 monthlyRent = monthlyRent,
                 buildingAge = buildingAge,
                 hasLift = hasLift,
+                pinCode = pinCode,
+                city = city,
+                state = state,
+                videoChunks = videoChunks,
+                videoMimeType = videoMimeType,
                 onCreated = { createdId ->
                   navController.popBackStack()
                   navController.navigate(Routes.propertyDetail(createdId))
@@ -773,6 +866,8 @@ private fun AuthenticatedShell(
             onBack = { navController.popBackStack() },
             onOpenHome = { navController.popBackStack(Routes.HOME, inclusive = false) },
             onOpenProfile = { navigateSingleTop(Routes.PROFILE) },
+            onOpenMyProperties = { navigateSingleTop(Routes.MY_PROPERTIES) },
+            onOpenReferrals = { navigateSingleTop(Routes.REFERRALS) },
             onOpenPremium = { navigateSingleTop(Routes.PREMIUM) },
             onOpenTerms = { navigateSingleTop(Routes.TERMS) },
             onSignOut = performSignOut,
@@ -784,6 +879,11 @@ private fun AuthenticatedShell(
             displayName = displayName,
             email = userEmail,
             currentRole = UserRole.fromRaw(userProfile?.role),
+            city = userProfile?.city.orEmpty(),
+            state = userProfile?.state.orEmpty(),
+            pinCode = userProfile?.pinCode.orEmpty(),
+            referralCode = userProfile?.referralCode.orEmpty(),
+            referralInstallCount = myReferralInstallCount,
             isPremiumActive = isPremiumActive,
             showPremiumOption = showPremiumOption,
             myListingsCount = myListingsCount,
@@ -792,8 +892,11 @@ private fun AuthenticatedShell(
             activeAlertsCount = activeAlertCount,
             isDeletingAccount = isDeletingAccount,
             onSelectRole = { role -> marketplaceViewModel.updateUserRole(role) },
+            onUpdateLocation = { c, s, p -> marketplaceViewModel.updateUserLocation(c, s, p) },
             onBack = { navController.popBackStack() },
             onOpenHome = { navController.popBackStack(Routes.HOME, inclusive = false) },
+            onOpenMyProperties = { navigateSingleTop(Routes.MY_PROPERTIES) },
+            onOpenReferrals = { navigateSingleTop(Routes.REFERRALS) },
             onOpenPremium = { navigateSingleTop(Routes.PREMIUM) },
             onOpenAlerts = { navigateSingleTop(Routes.NOTIFICATIONS) },
             onOpenTerms = { navigateSingleTop(Routes.TERMS) },
@@ -807,14 +910,78 @@ private fun AuthenticatedShell(
           )
         }
 
+        composable(Routes.MY_PROPERTIES) {
+          MyPropertiesScreen(
+            myPropertiesState = myPropertiesState,
+            isPremiumActive = isPremiumActive,
+            showPremiumOption = showPremiumOption,
+            onBack = { navController.popBackStack() },
+            onOpenPropertyDetail = { propertyId ->
+              navController.navigate(Routes.propertyDetail(propertyId))
+            },
+            onUpdateStatus = { propertyId, status ->
+              marketplaceViewModel.updatePropertyStatus(propertyId, status)
+            },
+            onDeleteProperty = { propertyId ->
+              marketplaceViewModel.deleteProperty(propertyId)
+            },
+            onAddProperty = { listingType ->
+              navController.navigate(Routes.addProperty(listingType))
+            },
+            onOpenHome = { navController.popBackStack(Routes.HOME, inclusive = false) },
+            onOpenProfile = { navigateSingleTop(Routes.PROFILE) },
+            onOpenReferrals = { navigateSingleTop(Routes.REFERRALS) },
+            onOpenPremium = { navigateSingleTop(Routes.PREMIUM) },
+            onOpenTerms = { navigateSingleTop(Routes.TERMS) },
+            onSignOut = performSignOut,
+          )
+        }
+
+        composable(Routes.REFERRALS) {
+          ReferralScreen(
+            myReferralCode = userProfile?.referralCode.orEmpty(),
+            referredByCode = userProfile?.referredByCode.orEmpty(),
+            referralCodeInfo = myReferralCodeInfo,
+            myReferrals = myReferrals,
+            isSubmitting = isSubmitting,
+            isPremiumActive = isPremiumActive,
+            showPremiumOption = showPremiumOption,
+            onRedeemCode = { code ->
+              marketplaceViewModel.redeemReferralCode(
+                rawCode = code,
+                userName = displayName,
+                userEmail = userEmail,
+                onSuccess = { referralInstallStore.clearPendingReferralCode() },
+              )
+            },
+            onBack = { navController.popBackStack() },
+            onOpenHome = { navController.popBackStack(Routes.HOME, inclusive = false) },
+            onOpenProfile = { navigateSingleTop(Routes.PROFILE) },
+            onOpenMyProperties = { navigateSingleTop(Routes.MY_PROPERTIES) },
+            onOpenPremium = { navigateSingleTop(Routes.PREMIUM) },
+            onOpenTerms = { navigateSingleTop(Routes.TERMS) },
+            onSignOut = performSignOut,
+          )
+        }
+
         composable(Routes.PREMIUM) {
           PremiumScreen(
             membership = membership,
             isSubmitting = isSubmitting,
-            onActivatePass = { method -> marketplaceViewModel.activatePremiumPass(method) },
+            onBuyBuyerPass999 = { refCode ->
+              marketplaceViewModel.purchaseBuyerPass999(refCode)
+            },
+            onBuyExtraContacts499 = { refCode ->
+              marketplaceViewModel.purchaseExtraContacts499(refCode)
+            },
+            onBuyListingCredit = { type, refCode ->
+              marketplaceViewModel.purchaseListingCredit(type, refCode)
+            },
             onBack = { navController.popBackStack() },
             onOpenHome = { navController.popBackStack(Routes.HOME, inclusive = false) },
             onOpenProfile = { navigateSingleTop(Routes.PROFILE) },
+            onOpenMyProperties = { navigateSingleTop(Routes.MY_PROPERTIES) },
+            onOpenReferrals = { navigateSingleTop(Routes.REFERRALS) },
             onOpenTerms = { navigateSingleTop(Routes.TERMS) },
             onSignOut = performSignOut,
           )
@@ -827,6 +994,8 @@ private fun AuthenticatedShell(
             onBack = { navController.popBackStack() },
             onOpenHome = { navController.popBackStack(Routes.HOME, inclusive = false) },
             onOpenProfile = { navigateSingleTop(Routes.PROFILE) },
+            onOpenMyProperties = { navigateSingleTop(Routes.MY_PROPERTIES) },
+            onOpenReferrals = { navigateSingleTop(Routes.REFERRALS) },
             onOpenPremium = { navigateSingleTop(Routes.PREMIUM) },
             onSignOut = performSignOut,
           )

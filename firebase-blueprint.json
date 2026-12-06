@@ -2,7 +2,7 @@
   "entities": {
     "UserProfile": {
       "title": "UserProfile",
-      "description": "Authenticated user account and preferred marketplace role",
+      "description": "Authenticated user account, preferred marketplace role, and referral identity",
       "type": "object",
       "properties": {
         "userId": { "type": "string", "description": "Firebase Auth UID" },
@@ -10,10 +10,51 @@
         "email": { "type": "string", "description": "Verified Google account email (owner-only PII)" },
         "photoUrl": { "type": "string", "description": "Optional profile avatar URL" },
         "role": { "type": "string", "enum": ["BUYER", "OWNER", "RENTER", "BOTH"] },
+        "city": { "type": "string", "description": "User city" },
+        "state": { "type": "string", "description": "User state" },
+        "pinCode": { "type": "string", "description": "User postal pin code" },
+        "appVersion": { "type": "string", "description": "Android app versionName reported by client" },
+        "appVersionCode": { "type": "integer", "description": "Android app versionCode reported by client" },
+        "verified": { "type": "boolean", "description": "Admin-managed identity verification status" },
+        "verifiedAt": { "type": "string", "format": "date-time", "description": "Timestamp when admin marked user verified" },
+        "isSuspended": { "type": "boolean", "description": "Admin-managed suspension/ban flag preventing unauthorized app access" },
+        "suspendedAt": { "type": "string", "format": "date-time", "description": "Timestamp when admin suspended the user" },
+        "referralCode": { "type": "string", "description": "Unique referral code generated for this user (e.g. PB7K9M2Q)" },
+        "referredByCode": { "type": "string", "description": "Immutable referral code applied by this user on install/onboarding" },
+        "referredByUserId": { "type": "string", "description": "UID of the user who referred this user" },
+        "lastActiveAt": { "type": "string", "format": "date-time", "description": "Optional server timestamp of user's last app session or Auth interaction" },
         "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp on creation" },
         "updatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp on update" }
       },
       "required": ["userId", "displayName", "role", "createdAt", "updatedAt"]
+    },
+    "ReferralCodeDirectory": {
+      "title": "ReferralCodeDirectory",
+      "description": "Public lookup directory mapping each user's unique referral code to their UID and install count",
+      "type": "object",
+      "properties": {
+        "code": { "type": "string", "description": "Unique uppercase referral code" },
+        "ownerId": { "type": "string", "description": "Owner Firebase Auth UID" },
+        "ownerName": { "type": "string", "description": "Owner display name" },
+        "installCount": { "type": "integer", "description": "Total verified app installs attributed to this referral code" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["code", "ownerId", "ownerName", "installCount", "createdAt", "updatedAt"]
+    },
+    "ReferralInstall": {
+      "title": "ReferralInstall",
+      "description": "Immutable attribution record created once per referred user on app install/signup",
+      "type": "object",
+      "properties": {
+        "referredUserId": { "type": "string", "description": "UID of newly referred user (matches document ID)" },
+        "referredUserName": { "type": "string" },
+        "referredUserEmail": { "type": "string" },
+        "referrerUserId": { "type": "string", "description": "UID of the referring user" },
+        "referralCode": { "type": "string", "description": "Referral code redeemed" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["referredUserId", "referredUserName", "referrerUserId", "referralCode", "createdAt"]
     },
     "PropertyListing": {
       "title": "PropertyListing",
@@ -25,24 +66,27 @@
         "title": { "type": "string", "description": "Listing headline" },
         "description": { "type": "string", "description": "Property details" },
         "price": { "type": "integer", "description": "Price or monthly rent in INR" },
-        "location": { "type": "string", "description": "City or neighborhood" },
+        "location": { "type": "string", "description": "Street address or locality" },
+        "pinCode": { "type": "string", "description": "Optional 6-digit Indian postal pin code" },
+        "city": { "type": "string", "description": "Optional city or district name (auto-fetched from pin code or entered manually)" },
+        "state": { "type": "string", "description": "Optional state name (auto-fetched from pin code or entered manually)" },
         "listingType": { "type": "string", "enum": ["SALE", "RENT", "HEAVY_DEPOSIT"] },
         "propertyCategory": { "type": "string", "enum": ["APARTMENT", "VILLA", "SHOP", "GALA", "HOUSE", "OFFICE", "STUDIO", "COMMERCIAL", "PLOT"] },
         "bedrooms": { "type": "integer", "description": "Bedroom count" },
         "areaSqFt": { "type": "integer", "description": "Area in square feet" },
         "latitude": { "type": "number", "description": "Optional geographic latitude (-90 to 90)" },
         "longitude": { "type": "number", "description": "Optional geographic longitude (-180 to 180)" },
-        "floor": { "type": "string", "description": "Optional floor number or level (e.g., Ground, 3rd Floor) for Rent and Heavy Deposit listings" },
+        "floor": { "type": "string", "description": "Optional floor number or level for Rent and Heavy Deposit listings" },
         "depositAmount": { "type": "integer", "description": "Optional security deposit in INR for Rental listings" },
         "monthlyRent": { "type": "integer", "description": "Optional monthly rent in INR for Heavy Deposit listings" },
         "buildingAge": { "type": "string", "description": "Optional building age (e.g., New, 1-5 Years, 10+ Years)" },
-        "hasLift": { "type": "boolean", "description": "Optional lift / elevator availability (Yes or No)" },
-        "photoKeys": { "type": "array", "description": "1 to 10 photo references" },
+        "hasLift": { "type": "boolean", "description": "Optional lift / elevator availability" },
+        "photoKeys": { "type": "array", "description": "0 to 5 photo URLs, preset keys, or compressed JPEG base64 data URIs" },
         "hasVideo": { "type": "boolean", "description": "Whether a property walkthrough video is attached" },
-        "videoLabel": { "type": "string", "description": "Video URI or label" },
+        "videoLabel": { "type": "string", "description": "Video reference (firestore:video:<chunks>:<mime> or URL)" },
         "totalMediaBytes": { "type": "integer", "description": "Combined photo and video size in bytes (max 8 MB / 8388608 bytes)" },
         "verifiedListing": { "type": "boolean", "description": "Google-verified owner badge" },
-        "status": { "type": "string", "enum": ["ACTIVE", "CLOSED"] },
+        "status": { "type": "string", "enum": ["ACTIVE", "SOLD", "RENTED", "LEASED", "CLOSED"] },
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
@@ -54,7 +98,7 @@
     },
     "PropertyContact": {
       "title": "PropertyContact",
-      "description": "PII-isolated owner phone, email, and WhatsApp availability unlocked by pass or receipt",
+      "description": "PII-isolated owner phone, email, and WhatsApp availability unlocked by 1-Month Buyer Pass quota receipt",
       "type": "object",
       "properties": {
         "ownerId": { "type": "string" },
@@ -65,6 +109,22 @@
         "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": ["ownerId", "contactPhone", "contactEmail", "whatsappEnabled", "createdAt", "updatedAt"]
+    },
+    "PropertyMediaChunk": {
+      "title": "PropertyMediaChunk",
+      "description": "Cloud-synced walkthrough video chunk readable by all authenticated users viewing the property",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string" },
+        "propertyId": { "type": "string" },
+        "kind": { "type": "string", "enum": ["VIDEO_CHUNK"] },
+        "chunkIndex": { "type": "integer" },
+        "totalChunks": { "type": "integer" },
+        "mimeType": { "type": "string" },
+        "data": { "type": "string", "description": "Base64-encoded video slice" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerId", "propertyId", "kind", "chunkIndex", "totalChunks", "mimeType", "data", "createdAt"]
     },
     "FavoriteRef": {
       "title": "FavoriteRef",
@@ -79,13 +139,13 @@
     },
     "ContactUnlock": {
       "title": "ContactUnlock",
-      "description": "Immutable receipt unlocking private contact for a property",
+      "description": "Immutable receipt unlocking private owner contact for a property within 1-Month Buyer Pass quota",
       "type": "object",
       "properties": {
         "userId": { "type": "string" },
         "propertyId": { "type": "string" },
         "amountPaid": { "type": "integer" },
-        "paymentMethod": { "type": "string", "enum": ["UPI_VERIFIED", "CARD_TOKEN", "DEMO_PASS"] },
+        "paymentMethod": { "type": "string", "enum": ["UPI_VERIFIED", "CARD_TOKEN", "DEMO_PASS", "PASS_QUOTA"] },
         "referenceCode": { "type": "string" },
         "unlockedAt": { "type": "string", "format": "date-time" }
       },
@@ -93,7 +153,7 @@
     },
     "PremiumMembership": {
       "title": "PremiumMembership",
-      "description": "7-Day Premium Pass unlocking verified owner contacts and listing creation from 1 Jan 2027",
+      "description": "1-Month Buyer Premium Pass (₹999, 10 owner contacts + Map access, ₹499 top-up for +10 contacts) and Owner Listing Credits (₹999 Sale / ₹499 Rent & Heavy Deposit)",
       "type": "object",
       "properties": {
         "userId": { "type": "string" },
@@ -102,10 +162,29 @@
         "premiumActive": { "type": "boolean" },
         "referenceCode": { "type": "string" },
         "expiresAtMillis": { "type": "integer" },
+        "contactQuotaLimit": { "type": "integer", "description": "Monthly owner contact unlock limit (10 per ₹999 pass + 10 per ₹499 top-up)" },
+        "contactsUsed": { "type": "integer", "description": "Owner contacts viewed in current 1-month pass cycle" },
+        "saleListingCredits": { "type": "integer", "description": "Available ₹999 Sale property listing credits" },
+        "rentListingCredits": { "type": "integer", "description": "Available ₹499 Rent / Heavy Deposit property listing credits" },
+        "cycleStartedAtMillis": { "type": "integer", "description": "Timestamp when the current 1-month pass cycle started" },
         "activatedAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": ["userId", "planName", "amountPaid", "premiumActive", "referenceCode", "expiresAtMillis", "activatedAt", "updatedAt"]
+    },
+    "PaymentReceipt": {
+      "title": "PaymentReceipt",
+      "description": "Immutable UPI payment receipt for listing fees, buyer pass, or contact quota top-up",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "purpose": { "type": "string", "enum": ["SALE_LISTING_999", "RENT_LISTING_499", "BUYER_PASS_999", "EXTRA_CONTACTS_499"] },
+        "amountInr": { "type": "integer" },
+        "upiId": { "type": "string" },
+        "referenceCode": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "purpose", "amountInr", "upiId", "referenceCode", "createdAt"]
     },
     "AppConfig": {
       "title": "AppConfig",
@@ -135,7 +214,7 @@
           "type": "string",
           "enum": [
             "PROPERTY_CREATE", "PROPERTY_EDIT", "PROPERTY_STATUS", "PROPERTY_VERIFY", "PROPERTY_DELETE",
-            "USER_ROLE", "USER_DELETE", "PASS_GRANT", "PASS_REVOKE", "CHAT_DELETE", "SETTINGS_UPDATE"
+            "USER_ROLE", "USER_VERIFY", "USER_SUSPEND", "USER_DELETE", "PASS_GRANT", "PASS_REVOKE", "CHAT_DELETE", "SETTINGS_UPDATE"
           ]
         },
         "entityType": { "type": "string", "enum": ["PROPERTY", "USER", "MEMBERSHIP", "CHAT", "SETTINGS"] },
@@ -189,6 +268,14 @@
       "schema": { "$ref": "#/entities/AdminAuditLog" },
       "description": "Append-only admin activity audit trail"
     },
+    "/referral_codes/{code}": {
+      "schema": { "$ref": "#/entities/ReferralCodeDirectory" },
+      "description": "Unique referral code directory and verified install counts"
+    },
+    "/referrals/{referredUserId}": {
+      "schema": { "$ref": "#/entities/ReferralInstall" },
+      "description": "Immutable per-user referral attribution records"
+    },
     "/users/{userId}": {
       "schema": { "$ref": "#/entities/UserProfile" },
       "description": "Owner-only + verified Admin user profile"
@@ -199,15 +286,23 @@
     },
     "/users/{userId}/unlocks/{propertyId}": {
       "schema": { "$ref": "#/entities/ContactUnlock" },
-      "description": "User single-property contact unlock receipts"
+      "description": "User contact unlock receipts"
+    },
+    "/users/{userId}/payments/{paymentId}": {
+      "schema": { "$ref": "#/entities/PaymentReceipt" },
+      "description": "Immutable user UPI payment receipts"
     },
     "/users/{userId}/private/{docId}": {
       "schema": { "$ref": "#/entities/PremiumMembership" },
-      "description": "User 7-Day Premium Pass state"
+      "description": "User 1-Month Buyer Pass, monthly contact quota, and listing credits"
     },
     "/properties/{propertyId}": {
       "schema": { "$ref": "#/entities/PropertyListing" },
       "description": "Public marketplace property listings"
+    },
+    "/properties/{propertyId}/media/{mediaId}": {
+      "schema": { "$ref": "#/entities/PropertyMediaChunk" },
+      "description": "Cloud-synced property walkthrough video chunks"
     },
     "/properties/{propertyId}/private/{docId}": {
       "schema": { "$ref": "#/entities/PropertyContact" },

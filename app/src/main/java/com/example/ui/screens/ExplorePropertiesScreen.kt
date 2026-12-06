@@ -33,6 +33,7 @@ import androidx.compose.material.icons.filled.LockOpen
 import androidx.compose.material.icons.filled.Map
 import androidx.compose.material.icons.filled.NotificationAdd
 import androidx.compose.material.icons.filled.Videocam
+import androidx.compose.material.icons.filled.WorkspacePremium
 import androidx.compose.material.icons.outlined.FavoriteBorder
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -111,6 +112,7 @@ fun ExplorePropertiesScreen(
   onOpenFavorites: () -> Unit,
   onSaveSearchAlert: (() -> Unit)? = null,
   onOpenPropertyDetail: (String) -> Unit,
+  onOpenPremium: () -> Unit = {},
   onAddProperty: () -> Unit,
 ) {
   var isMapView by remember(initialMapMode) { mutableStateOf(initialMapMode) }
@@ -119,8 +121,10 @@ fun ExplorePropertiesScreen(
   var maxPriceInput by remember(filter.maxPrice) { mutableStateOf(filter.maxPrice?.toString() ?: "") }
   var selectedCategoryInput by remember(filter.category) { mutableStateOf(filter.category) }
 
-  val isPremiumActive =
-    membership?.premiumActive == true && membership.expiresAtMillis > System.currentTimeMillis()
+  val hasMapAccess =
+    remember(membership) {
+      PremiumSchedule.canViewMap(isOwner = false, membership = membership)
+    }
 
   if (showFilterDialog) {
     AlertDialog(
@@ -438,13 +442,69 @@ fun ExplorePropertiesScreen(
             is UiState.Success -> {
               val items = propertiesState.data
               if (isMapView) {
-                PropertyMapView(
-                  properties = items,
-                  favoriteIds = favoriteIds,
-                  onToggleFavorite = onToggleFavorite,
-                  onOpenPropertyDetail = onOpenPropertyDetail,
-                  modifier = Modifier.fillMaxSize(),
-                )
+                if (!hasMapAccess) {
+                  Column(
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.Center,
+                    modifier =
+                      Modifier.fillMaxSize()
+                        .padding(28.dp)
+                        .testTag("explore_map_locked_gate"),
+                  ) {
+                    Surface(
+                      color = BrokerDeepPurple.copy(alpha = 0.14f),
+                      shape = RoundedCornerShape(999.dp),
+                      modifier = Modifier.size(72.dp),
+                    ) {
+                      Box(contentAlignment = Alignment.Center) {
+                        Icon(
+                          imageVector = Icons.Filled.Lock,
+                          contentDescription = null,
+                          tint = BrokerDeepPurple,
+                          modifier = Modifier.size(34.dp),
+                        )
+                      }
+                    }
+                    Spacer(Modifier.height(16.dp))
+                    Text(
+                      text = "Map Showing Hidden",
+                      fontSize = 20.sp,
+                      fontWeight = FontWeight.Bold,
+                      color = BrokerIndigo,
+                      textAlign = TextAlign.Center,
+                    )
+                    Spacer(Modifier.height(8.dp))
+                    Text(
+                      text =
+                        "Property Map view and owner contact numbers are hidden for buyers & renters. Buy the ₹999 1-Month Buyer Pass to unlock Map Showing and up to 10 owner contacts.",
+                      style = MaterialTheme.typography.bodyMedium,
+                      color = MaterialTheme.colorScheme.onSurfaceVariant,
+                      textAlign = TextAlign.Center,
+                    )
+                    Spacer(Modifier.height(20.dp))
+                    Button(
+                      onClick = onOpenPremium,
+                      colors = ButtonDefaults.buttonColors(containerColor = BrokerDeepPurple),
+                      shape = RoundedCornerShape(12.dp),
+                      modifier =
+                        Modifier.fillMaxWidth()
+                          .height(52.dp)
+                          .testTag("explore_map_unlock_pass_button"),
+                    ) {
+                      Icon(Icons.Filled.WorkspacePremium, contentDescription = null)
+                      Spacer(Modifier.width(8.dp))
+                      Text("Buy 1-Month Pass (₹999)", fontWeight = FontWeight.Bold)
+                    }
+                  }
+                } else {
+                  PropertyMapView(
+                    properties = items,
+                    favoriteIds = favoriteIds,
+                    onToggleFavorite = onToggleFavorite,
+                    onOpenPropertyDetail = onOpenPropertyDetail,
+                    modifier = Modifier.fillMaxSize(),
+                  )
+                }
               } else if (items.isEmpty()) {
                 Text(
                   text =
@@ -464,7 +524,7 @@ fun ExplorePropertiesScreen(
                 ) {
                   items(items, key = { it.id }, contentType = { "property_card" }) { property ->
                     val isOwner = property.ownerId == currentUserId
-                    val isUnlocked = isOwner || isPremiumActive || property.id in unlockedIds
+                    val isUnlocked = isOwner || property.id in unlockedIds
                     CompactPropertyCard(
                       property = property,
                       isFavorite = property.id in favoriteIds,
@@ -569,7 +629,7 @@ private fun CompactPropertyCard(
           }
         }
         Text(
-          text = property.location,
+          text = PropertyFormatters.formatFullLocation(property),
           fontSize = 14.sp,
           color = MaterialTheme.colorScheme.onSurface,
           maxLines = 1,

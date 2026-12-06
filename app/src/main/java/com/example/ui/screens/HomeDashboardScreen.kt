@@ -57,7 +57,11 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -116,6 +120,7 @@ fun HomeDashboardScreen(
   onQuickFilterListingType: (ListingType) -> Unit = {},
   onQuickFilterCategory: (PropertyCategory) -> Unit = {},
   onOpenAiTool: () -> Unit = {},
+  onOpenAiSmartAdd: () -> Unit = {},
   onOpenAlerts: () -> Unit = {},
   onOpenSaleList: () -> Unit,
   onOpenBuyList: () -> Unit,
@@ -126,12 +131,15 @@ fun HomeDashboardScreen(
   onOpenChats: () -> Unit,
   onOpenHome: () -> Unit = {},
   onOpenProfile: () -> Unit = {},
+  onOpenMyProperties: () -> Unit = {},
+  onOpenReferrals: () -> Unit = {},
   onOpenPremium: () -> Unit = {},
   onOpenTerms: () -> Unit = {},
   onSignOut: () -> Unit,
 ) {
   val scrollState = rememberScrollState()
   val scope = rememberCoroutineScope()
+  var showReferralPoster by remember { mutableStateOf(true) }
 
   Scaffold(
     containerColor = MaterialTheme.colorScheme.background,
@@ -177,15 +185,6 @@ fun HomeDashboardScreen(
             }
           }
           IconButton(
-            onClick = onOpenAiTool,
-            modifier = Modifier.testTag("home_ai_tool_button"),
-          ) {
-            Icon(
-              imageVector = Icons.Filled.AutoAwesome,
-              contentDescription = "AI Property Assistant",
-            )
-          }
-          IconButton(
             onClick = onOpenMap,
             modifier = Modifier.testTag("home_map_button"),
           ) {
@@ -221,6 +220,8 @@ fun HomeDashboardScreen(
               onOpenHome()
             },
             onOpenProfile = onOpenProfile,
+            onOpenMyProperties = onOpenMyProperties,
+            onOpenReferrals = onOpenReferrals,
             onOpenPremium = onOpenPremium,
             onOpenTerms = onOpenTerms,
             onSignOut = onSignOut,
@@ -262,6 +263,47 @@ fun HomeDashboardScreen(
             .verticalScroll(scrollState)
             .padding(horizontal = 16.dp, vertical = 12.dp),
       ) {
+        // Referral Promo Poster displayed at the top immediately after Login / Sign Up
+        if (showReferralPoster) {
+          Card(
+            onClick = onOpenReferrals,
+            shape = RoundedCornerShape(16.dp),
+            elevation = CardDefaults.cardElevation(defaultElevation = 4.dp),
+            modifier =
+              Modifier.fillMaxWidth()
+                .padding(bottom = 12.dp)
+                .testTag("home_referral_poster_card"),
+          ) {
+            Box(modifier = Modifier.fillMaxWidth()) {
+              Image(
+                painter = painterResource(id = R.drawable.img_referral_poster),
+                contentDescription = stringResource(R.string.referral_poster_cd),
+                contentScale = ContentScale.FillWidth,
+                modifier = Modifier.fillMaxWidth().aspectRatio(4f / 3f),
+              )
+              Surface(
+                onClick = { showReferralPoster = false },
+                color = Color.Black.copy(alpha = 0.58f),
+                shape = CircleShape,
+                modifier =
+                  Modifier.align(Alignment.TopEnd)
+                    .padding(8.dp)
+                    .size(34.dp)
+                    .testTag("home_dismiss_poster_button"),
+              ) {
+                Box(contentAlignment = Alignment.Center) {
+                  Icon(
+                    imageVector = Icons.Filled.Close,
+                    contentDescription = "Hide poster",
+                    tint = Color.White,
+                    modifier = Modifier.size(18.dp),
+                  )
+                }
+              }
+            }
+          }
+        }
+
         // Slim Search Bar at top of Home Screen (Search by name, location, or price)
         Surface(
           color = MaterialTheme.colorScheme.surface,
@@ -503,6 +545,71 @@ fun HomeDashboardScreen(
           )
         }
 
+        Spacer(Modifier.height(14.dp))
+
+        // AI Smart Paste & Auto-Add Property Card (Copy from WhatsApp -> Auto-Sort & Ready to Add)
+        Card(
+          onClick = onOpenAiSmartAdd,
+          shape = RoundedCornerShape(18.dp),
+          elevation = CardDefaults.cardElevation(defaultElevation = 4.dp),
+          modifier = Modifier.fillMaxWidth().testTag("home_ai_smart_add_card"),
+        ) {
+          Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+            modifier =
+              Modifier.fillMaxWidth()
+                .background(Brush.linearGradient(listOf(BrokerIndigo, BrokerTeal)))
+                .padding(horizontal = 16.dp, vertical = 14.dp),
+          ) {
+            Surface(
+              color = Color.White.copy(alpha = 0.2f),
+              shape = CircleShape,
+              modifier = Modifier.size(44.dp),
+            ) {
+              Box(contentAlignment = Alignment.Center) {
+                Icon(
+                  imageVector = Icons.Filled.AutoAwesome,
+                  contentDescription = null,
+                  tint = Color.White,
+                  modifier = Modifier.size(24.dp),
+                )
+              }
+            }
+            Column(
+              verticalArrangement = Arrangement.spacedBy(2.dp),
+              modifier = Modifier.weight(1f),
+            ) {
+              Text(
+                text = stringResource(R.string.home_ai_paste_card_title),
+                fontSize = 15.5.sp,
+                fontWeight = FontWeight.Bold,
+                color = Color.White,
+              )
+              Text(
+                text = stringResource(R.string.home_ai_paste_card_subtitle),
+                fontSize = 12.sp,
+                color = Color.White.copy(alpha = 0.9f),
+                lineHeight = 16.sp,
+              )
+            }
+            Surface(
+              color = Color.White.copy(alpha = 0.22f),
+              shape = CircleShape,
+              modifier = Modifier.size(34.dp),
+            ) {
+              Box(contentAlignment = Alignment.Center) {
+                Icon(
+                  imageVector = Icons.AutoMirrored.Filled.ArrowForward,
+                  contentDescription = "Open AI Smart Paste",
+                  tint = Color.White,
+                  modifier = Modifier.size(18.dp),
+                )
+              }
+            }
+          }
+        }
+
         Spacer(Modifier.height(84.dp))
       }
     }
@@ -519,6 +626,10 @@ private fun HomeSquareActionButton(
   onClick: () -> Unit,
   modifier: Modifier = Modifier,
 ) {
+  val tileBrush =
+    remember(gradientStart, gradientEnd) {
+      Brush.linearGradient(colors = listOf(gradientStart, gradientEnd))
+    }
   Card(
     onClick = onClick,
     shape = RoundedCornerShape(18.dp),
@@ -534,11 +645,7 @@ private fun HomeSquareActionButton(
     Box(
       modifier =
         Modifier.fillMaxSize()
-          .background(
-            Brush.linearGradient(
-              colors = listOf(gradientStart, gradientEnd),
-            )
-          )
+          .background(tileBrush)
           .drawBehind {
             drawCircle(
               color = Color.White.copy(alpha = 0.14f),

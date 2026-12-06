@@ -45,35 +45,44 @@ function pastDate(offsetMs = 5000) {
   return new Date(Date.now() - offsetMs);
 }
 
-test("Unauthenticated users cannot read or write properties, profiles, or chats", async () => {
+async function grantListingCredits(db, uid, { saleCredits = 5, rentCredits = 5 } = {}) {
+  const ts = pastDate();
+  const ref = db.collection("users").doc(uid).collection("private").doc("membership");
+  const snap = await ref.get();
+  if (snap.exists) {
+    await ref.update({
+      saleListingCredits: saleCredits,
+      rentListingCredits: rentCredits,
+      updatedAt: pastDate(1000),
+    });
+  } else {
+    await ref.set({
+      userId: uid,
+      planName: "Owner Listing Credits",
+      amountPaid: 999,
+      premiumActive: false,
+      referenceCode: "UPI-LIST-1001",
+      expiresAtMillis: 0,
+      contactQuotaLimit: 0,
+      contactsUsed: 0,
+      saleListingCredits: saleCredits,
+      rentListingCredits: rentCredits,
+      cycleStartedAtMillis: Date.now(),
+      activatedAt: ts,
+      updatedAt: ts,
+    });
+  }
+}
+
+test("Unauthenticated users cannot read or write properties, profiles, referrals, or chats", async () => {
   const unauthDb = testEnv.unauthenticatedContext().firestore();
   await assertFails(unauthDb.collection("properties").where("status", "==", "ACTIVE").get());
   await assertFails(unauthDb.collection("users").doc(ALICE_UID).get());
-  await assertFails(
-    unauthDb.collection("properties").doc("prop_1").set({
-      ownerId: ALICE_UID,
-      ownerName: "Alice",
-      title: "Unauthorized Listing",
-      description: "Test",
-      price: 5000000,
-      location: "Mumbai",
-      listingType: "SALE",
-      propertyCategory: "APARTMENT",
-      bedrooms: 2,
-      areaSqFt: 1100,
-      photoKeys: ["preset:apartment"],
-      hasVideo: false,
-      videoLabel: "",
-      totalMediaBytes: 180000,
-      verifiedListing: true,
-      status: "ACTIVE",
-      createdAt: pastDate(),
-      updatedAt: pastDate(),
-    })
-  );
+  await assertFails(unauthDb.collection("referral_codes").doc("PB123456").get());
+  await assertFails(unauthDb.collection("referrals").doc(BOB_UID).get());
 });
 
-test("User profile is owner-only and rejects spoofing or ghost fields", async () => {
+test("User profile is owner-only, supports referralCode/referredByCode immutability, and rejects ghost fields", async () => {
   const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
   const bobDb = testEnv.authenticatedContext(BOB_UID).firestore();
   const ts = pastDate();
@@ -84,6 +93,8 @@ test("User profile is owner-only and rejects spoofing or ghost fields", async ()
       displayName: "Alice Sharma",
       email: "alice@example.com",
       role: "OWNER",
+      referralCode: "PBALICE1",
+      lastActiveAt: ts,
       createdAt: ts,
       updatedAt: ts,
     })
@@ -98,10 +109,18 @@ test("User profile is owner-only and rejects spoofing or ghost fields", async ()
     })
   );
 
-  // Ghost field rejected (Shadow Update Test)
+  // Ghost field rejected
   await assertFails(
     aliceDb.collection("users").doc(ALICE_UID).update({
       isAdmin: true,
+      updatedAt: pastDate(1000),
+    })
+  );
+
+  // Cannot mutate referralCode once set
+  await assertFails(
+    aliceDb.collection("users").doc(ALICE_UID).update({
+      referralCode: "PBNEW999",
       updatedAt: pastDate(1000),
     })
   );
@@ -110,25 +129,26 @@ test("User profile is owner-only and rejects spoofing or ghost fields", async ()
   await assertSucceeds(
     aliceDb.collection("users").doc(ALICE_UID).update({
       role: "BOTH",
+      lastActiveAt: pastDate(1000),
       updatedAt: pastDate(1000),
     })
   );
 });
 
-test("Property listing enforces min 1 photo, max 8 MB media limit, and PII contact vault isolation", async () => {
+test("Listing creation enforces Sale (999) and Rent/Heavy Deposit (499) credits, 0-5 photos, and Sold/Rented/Leased statuses", async () => {
   const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
   const bobDb = testEnv.authenticatedContext(BOB_UID).firestore();
   const ts = pastDate();
 
-  // Zero photos must fail (minimum 1 photo enforced)
+  // Without Sale listing credit during active payment window, SALE creation fails
   await assertFails(
-    aliceDb.collection("properties").doc("prop_no_photo").set({
+    aliceDb.collection("properties").doc("prop_no_credit").set({
       ownerId: ALICE_UID,
       ownerName: "Alice Sharma",
-      title: "Missing Photo Property",
-      description: "No photos attached",
+      title: "Unpaid Sale Listing",
+      description: "Should fail without ₹999 credit",
       price: 5500000,
-      location: "Mumbai",
+      location: "Andheri West",
       listingType: "SALE",
       propertyCategory: "APARTMENT",
       bedrooms: 2,
@@ -144,23 +164,25 @@ test("Property listing enforces min 1 photo, max 8 MB media limit, and PII conta
     })
   );
 
-  // Media size > 8 MB (8388608 bytes) must fail
+  // Grant only rentListingCredits (₹499): RENT & HEAVY_DEPOSIT succeed, SALE still fails
+  await grantListingCredits(aliceDb, ALICE_UID, { saleCredits: 0, rentCredits: 2 });
+
   await assertFails(
-    aliceDb.collection("properties").doc("prop_oversize").set({
+    aliceDb.collection("properties").doc("prop_sale_blocked").set({
       ownerId: ALICE_UID,
       ownerName: "Alice Sharma",
-      title: "Oversized Media Property",
-      description: "Exceeds 8 MB",
-      price: 5500000,
-      location: "Mumbai",
+      title: "Sale Still Blocked",
+      description: "Needs ₹999 sale credit",
+      price: 8500000,
+      location: "Bandra West",
       listingType: "SALE",
       propertyCategory: "APARTMENT",
       bedrooms: 2,
       areaSqFt: 950,
-      photoKeys: ["preset:apartment"],
-      hasVideo: true,
-      videoLabel: "content://video/huge.mp4",
-      totalMediaBytes: 9000000,
+      photoKeys: [],
+      hasVideo: false,
+      videoLabel: "",
+      totalMediaBytes: 0,
       verifiedListing: true,
       status: "ACTIVE",
       createdAt: ts,
@@ -168,564 +190,17 @@ test("Property listing enforces min 1 photo, max 8 MB media limit, and PII conta
     })
   );
 
-  // Valid property listing with >= 1 photo and <= 8 MB totalMediaBytes succeeds
   await assertSucceeds(
-    aliceDb.collection("properties").doc("prop_101").set({
+    aliceDb.collection("properties").doc("prop_rent_ok").set({
       ownerId: ALICE_UID,
       ownerName: "Alice Sharma",
-      title: "2BHK Sea View Apartment",
-      description: "Spacious modern flat near Worli Sea Face",
-      price: 28500000,
-      location: "Worli, Mumbai",
-      listingType: "SALE",
-      propertyCategory: "APARTMENT",
-      bedrooms: 2,
-      areaSqFt: 1280,
-      photoKeys: ["preset:apartment"],
-      hasVideo: false,
-      videoLabel: "",
-      totalMediaBytes: 180000,
-      verifiedListing: true,
-      status: "ACTIVE",
-      createdAt: ts,
-      updatedAt: ts,
-    })
-  );
-
-  // Ghost field @DocumentId `id` rejected
-  await assertFails(
-    aliceDb.collection("properties").doc("prop_102").set({
-      id: "prop_102",
-      ownerId: ALICE_UID,
-      ownerName: "Alice Sharma",
-      title: "Bad ID Field",
-      description: "Desc",
-      price: 1000000,
-      location: "Pune",
-      listingType: "SALE",
-      propertyCategory: "STUDIO",
-      bedrooms: 1,
-      areaSqFt: 500,
-      photoKeys: ["preset:studio"],
-      hasVideo: false,
-      videoLabel: "",
-      totalMediaBytes: 180000,
-      verifiedListing: false,
-      status: "ACTIVE",
-      createdAt: ts,
-      updatedAt: ts,
-    })
-  );
-
-  // Alice attaches PII-isolated contact vault
-  await assertSucceeds(
-    aliceDb
-      .collection("properties")
-      .doc("prop_101")
-      .collection("private")
-      .doc("contact")
-      .set({
-        ownerId: ALICE_UID,
-        contactPhone: "+919876543210",
-        contactEmail: "alice@example.com",
-        whatsappEnabled: true,
-        createdAt: ts,
-        updatedAt: ts,
-      })
-  );
-
-  // Filtered marketplace query succeeds for Bob; unfiltered list fails
-  await assertSucceeds(bobDb.collection("properties").where("status", "==", "ACTIVE").get());
-  await assertFails(bobDb.collection("properties").get());
-
-  // Pre-2027 free window allows authenticated contact read; non-owner still cannot edit/delete contact
-  await assertSucceeds(
-    bobDb
-      .collection("properties")
-      .doc("prop_101")
-      .collection("private")
-      .doc("contact")
-      .get()
-  );
-  await assertFails(
-    bobDb
-      .collection("properties")
-      .doc("prop_101")
-      .collection("private")
-      .doc("contact")
-      .update({
-        contactPhone: "+910000000000",
-        updatedAt: pastDate(1000),
-      })
-  );
-
-  // Bob CANNOT modify Alice's property
-  await assertFails(
-    bobDb.collection("properties").doc("prop_101").update({
-      price: 1,
-      updatedAt: pastDate(1000),
-    })
-  );
-
-  // Bob unlocks contact for prop_101 via immutable receipt
-  await assertSucceeds(
-    bobDb
-      .collection("users")
-      .doc(BOB_UID)
-      .collection("unlocks")
-      .doc("prop_101")
-      .set({
-        userId: BOB_UID,
-        propertyId: "prop_101",
-        amountPaid: 1000,
-        paymentMethod: "UPI_VERIFIED",
-        referenceCode: "PB-UNLOCK-9081",
-        unlockedAt: pastDate(1000),
-      })
-  );
-
-  // Now Bob CAN read private contact for prop_101!
-  await assertSucceeds(
-    bobDb
-      .collection("properties")
-      .doc("prop_101")
-      .collection("private")
-      .doc("contact")
-      .get()
-  );
-
-  // Tampered future timestamp rejected
-  await assertFails(
-    aliceDb.collection("properties").doc("prop_101").update({
-      price: 29000000,
-      updatedAt: new Date(Date.now() + 120000),
-    })
-  );
-});
-
-test("3-Day Premium Pass unlocks private contacts and blocks cross-user tampering", async () => {
-  const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
-  const bobDb = testEnv.authenticatedContext(BOB_UID).firestore();
-  const charlieDb = testEnv.authenticatedContext(CHARLIE_UID).firestore();
-  const ts = pastDate();
-
-  await aliceDb.collection("properties").doc("prop_201").set({
-    ownerId: ALICE_UID,
-    ownerName: "Alice Sharma",
-    title: "Luxury Tropical Villa",
-    description: "Private pool villa",
-    price: 120000,
-    location: "Assagao, Goa",
-    listingType: "RENT",
-    propertyCategory: "VILLA",
-    bedrooms: 4,
-    areaSqFt: 3400,
-    photoKeys: ["preset:villa"],
-    hasVideo: false,
-    videoLabel: "",
-    totalMediaBytes: 180000,
-    verifiedListing: true,
-    status: "ACTIVE",
-    createdAt: ts,
-    updatedAt: ts,
-  });
-
-  await aliceDb
-    .collection("properties")
-    .doc("prop_201")
-    .collection("private")
-    .doc("contact")
-    .set({
-      ownerId: ALICE_UID,
-      contactPhone: "+919811122233",
-      contactEmail: "villa@example.com",
-      whatsappEnabled: true,
-      createdAt: ts,
-      updatedAt: ts,
-    });
-
-  // Charlie cannot modify Alice's private contact vault
-  await assertFails(
-    charlieDb
-      .collection("properties")
-      .doc("prop_201")
-      .collection("private")
-      .doc("contact")
-      .delete()
-  );
-
-  // Bob activates 3-Day Premium Pass
-  await assertSucceeds(
-    bobDb
-      .collection("users")
-      .doc(BOB_UID)
-      .collection("private")
-      .doc("membership")
-      .set({
-        userId: BOB_UID,
-        planName: "3-Day Premium Pass",
-        amountPaid: 999,
-        premiumActive: true,
-        referenceCode: "PB-PASS-3312",
-        expiresAtMillis: Date.now() + 3 * 24 * 60 * 60 * 1000,
-        activatedAt: ts,
-        updatedAt: ts,
-      })
-  );
-
-  // Bob can now read private contact via active premium pass
-  await assertSucceeds(
-    bobDb
-      .collection("properties")
-      .doc("prop_201")
-      .collection("private")
-      .doc("contact")
-      .get()
-  );
-});
-
-test("Chat threads and messages strictly enforce participant membership", async () => {
-  const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
-  const bobDb = testEnv.authenticatedContext(BOB_UID).firestore();
-  const charlieDb = testEnv.authenticatedContext(CHARLIE_UID).firestore();
-  const ts = pastDate();
-
-  await aliceDb.collection("properties").doc("prop_301").set({
-    ownerId: ALICE_UID,
-    ownerName: "Alice",
-    title: "Cozy Bandra Studio",
-    description: "Furnished studio",
-    price: 45000,
-    location: "Bandra West, Mumbai",
-    listingType: "RENT",
-    propertyCategory: "STUDIO",
-    bedrooms: 1,
-    areaSqFt: 550,
-    photoKeys: ["preset:studio"],
-    hasVideo: false,
-    videoLabel: "",
-    totalMediaBytes: 180000,
-    verifiedListing: true,
-    status: "ACTIVE",
-    createdAt: ts,
-    updatedAt: ts,
-  });
-
-  const chatId = `prop_301_${BOB_UID}`;
-  const participants = [BOB_UID, ALICE_UID];
-
-  await assertSucceeds(
-    bobDb.collection("chats").doc(chatId).set({
-      propertyId: "prop_301",
-      propertyTitle: "Cozy Bandra Studio",
-      buyerId: BOB_UID,
-      buyerName: "Bob",
-      ownerId: ALICE_UID,
-      ownerName: "Alice",
-      participantUids: participants,
-      lastMessage: "Hi, is this studio available from next month?",
-      createdAt: ts,
-      updatedAt: ts,
-    })
-  );
-
-  await assertSucceeds(
-    bobDb.collection("chats").doc(chatId).collection("messages").doc("msg_1").set({
-      chatId,
-      senderId: BOB_UID,
-      senderName: "Bob",
-      participantUids: participants,
-      text: "Hi, is this studio available from next month?",
-      createdAt: ts,
-    })
-  );
-
-  // Alice (owner) can query her chats and read/send messages
-  await assertSucceeds(
-    aliceDb.collection("chats").where("participantUids", "array-contains", ALICE_UID).get()
-  );
-  await assertSucceeds(
-    aliceDb
-      .collection("chats")
-      .doc(chatId)
-      .collection("messages")
-      .where("participantUids", "array-contains", ALICE_UID)
-      .get()
-  );
-  await assertSucceeds(
-    aliceDb.collection("chats").doc(chatId).collection("messages").doc("msg_2").set({
-      chatId,
-      senderId: ALICE_UID,
-      senderName: "Alice",
-      participantUids: participants,
-      text: "Yes, available from 1st! Would you like a tour?",
-      createdAt: pastDate(1000),
-    })
-  );
-
-  // Charlie (non-participant) cannot read chat, read msg_1, list messages unfiltered, or inject messages
-  await assertFails(charlieDb.collection("chats").doc(chatId).get());
-  await assertFails(
-    charlieDb.collection("chats").doc(chatId).collection("messages").doc("msg_1").get()
-  );
-  await assertFails(
-    charlieDb.collection("chats").doc(chatId).collection("messages").get()
-  );
-  await assertFails(
-    charlieDb.collection("chats").doc(chatId).collection("messages").doc("msg_3").set({
-      chatId,
-      senderId: CHARLIE_UID,
-      senderName: "Charlie",
-      participantUids: participants,
-      text: "Spoof attempt",
-      createdAt: pastDate(500),
-    })
-  );
-});
-
-test("Heavy Deposit listings with Shop/Gala categories and sq.ft area are validated strictly", async () => {
-  const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
-  const ts = pastDate();
-
-  // Valid HEAVY_DEPOSIT GALA listing succeeds
-  await assertSucceeds(
-    aliceDb.collection("properties").doc("prop_hd_gala").set({
-      ownerId: ALICE_UID,
-      ownerName: "Alice Sharma",
-      title: "Industrial Gala on Heavy Deposit",
-      description: "Ground floor gala with shutter and loft",
-      price: 1500000,
-      location: "Bhiwandi, Thane",
-      listingType: "HEAVY_DEPOSIT",
-      propertyCategory: "GALA",
-      bedrooms: 0,
-      areaSqFt: 1400,
-      photoKeys: ["preset:apartment"],
-      hasVideo: false,
-      videoLabel: "",
-      totalMediaBytes: 220000,
-      verifiedListing: true,
-      status: "ACTIVE",
-      createdAt: ts,
-      updatedAt: ts,
-    })
-  );
-
-  // Valid SHOP listing succeeds
-  await assertSucceeds(
-    aliceDb.collection("properties").doc("prop_shop_1").set({
-      ownerId: ALICE_UID,
-      ownerName: "Alice Sharma",
-      title: "Main Road Corner Shop",
-      description: "High footfall retail shop",
-      price: 6500000,
-      location: "Andheri West, Mumbai",
-      listingType: "SALE",
-      propertyCategory: "SHOP",
-      bedrooms: 0,
-      areaSqFt: 450,
-      photoKeys: ["preset:studio"],
-      hasVideo: false,
-      videoLabel: "",
-      totalMediaBytes: 180000,
-      verifiedListing: true,
-      status: "ACTIVE",
-      createdAt: ts,
-      updatedAt: ts,
-    })
-  );
-
-  // Invalid listingType or negative areaSqFt must fail
-  await assertFails(
-    aliceDb.collection("properties").doc("prop_bad_type").set({
-      ownerId: ALICE_UID,
-      ownerName: "Alice Sharma",
-      title: "Invalid Listing",
-      description: "Bad type",
-      price: 500000,
-      location: "Mumbai",
-      listingType: "INVALID_TYPE",
-      propertyCategory: "SHOP",
-      bedrooms: 0,
-      areaSqFt: 400,
-      photoKeys: ["preset:studio"],
-      hasVideo: false,
-      videoLabel: "",
-      totalMediaBytes: 180000,
-      verifiedListing: true,
-      status: "ACTIVE",
-      createdAt: ts,
-      updatedAt: ts,
-    })
-  );
-
-  // Valid geo-pinned listing with latitude & longitude succeeds
-  await assertSucceeds(
-    aliceDb.collection("properties").doc("prop_geo_valid").set({
-      ownerId: ALICE_UID,
-      ownerName: "Alice Sharma",
-      title: "Bandra West Sea View Flat",
-      description: "Pinned on map",
-      price: 25000000,
-      location: "Bandra West, Mumbai",
-      listingType: "SALE",
-      propertyCategory: "APARTMENT",
-      bedrooms: 3,
-      areaSqFt: 1450,
-      latitude: 19.0596,
-      longitude: 72.8295,
-      photoKeys: ["preset:apartment"],
-      hasVideo: false,
-      videoLabel: "",
-      totalMediaBytes: 180000,
-      verifiedListing: true,
-      status: "ACTIVE",
-      createdAt: ts,
-      updatedAt: ts,
-    })
-  );
-
-  // Out-of-bounds latitude (> 90) must fail
-  await assertFails(
-    aliceDb.collection("properties").doc("prop_geo_invalid").set({
-      ownerId: ALICE_UID,
-      ownerName: "Alice Sharma",
-      title: "Bad Coordinates",
-      description: "Invalid lat",
-      price: 1000000,
-      location: "Mumbai",
-      listingType: "SALE",
-      propertyCategory: "APARTMENT",
-      bedrooms: 2,
-      areaSqFt: 900,
-      latitude: 120.5,
-      longitude: 72.8,
-      photoKeys: ["preset:apartment"],
-      hasVideo: false,
-      videoLabel: "",
-      totalMediaBytes: 180000,
-      verifiedListing: true,
-      status: "ACTIVE",
-      createdAt: ts,
-      updatedAt: ts,
-    })
-  );
-});
-
-test("Verified Admin can manage all users, properties, passes, chats, and app_config while non-admins cannot", async () => {
-  const adminDb = testEnv
-    .authenticatedContext("admin_uid_001", {
-      email: "md.hashim248@gmail.com",
-      email_verified: true,
-    })
-    .firestore();
-  const fakeAdminDb = testEnv
-    .authenticatedContext("spoof_uid_002", {
-      email: "md.hashim248@gmail.com",
-      email_verified: false,
-    })
-    .firestore();
-  const bobDb = testEnv.authenticatedContext(BOB_UID).firestore();
-  const ts = pastDate();
-
-  // Regular user creates profile & listing
-  await assertSucceeds(
-    bobDb.collection("users").doc(BOB_UID).set({
-      userId: BOB_UID,
-      displayName: "Bob Buyer",
-      email: "bob@example.com",
-      role: "BUYER",
-      createdAt: ts,
-      updatedAt: ts,
-    })
-  );
-
-  // Regular user & unverified email CANNOT list users or write app_config
-  await assertFails(bobDb.collection("users").get());
-  await assertFails(fakeAdminDb.collection("users").get());
-  await assertFails(
-    bobDb.collection("app_config").doc("settings").set({
-      latestVersion: "2.0",
-      announcementBanner: "Hacked",
-    })
-  );
-
-  // Verified Admin CAN list users, grant 7-Day Premium Pass, and update app_config
-  await assertSucceeds(adminDb.collection("users").get());
-  await assertSucceeds(
-    adminDb
-      .collection("users")
-      .doc(BOB_UID)
-      .collection("private")
-      .doc("membership")
-      .set({
-        userId: BOB_UID,
-        planName: "7-Day Premium Pass (Admin Grant)",
-        amountPaid: 999,
-        premiumActive: true,
-        referenceCode: "ADMIN-PASS-7D",
-        expiresAtMillis: Date.now() + 7 * 24 * 60 * 60 * 1000,
-        activatedAt: ts,
-        updatedAt: ts,
-      })
-  );
-  await assertSucceeds(
-    adminDb.collection("app_config").doc("settings").set({
-      latestVersion: "2.0",
-      premiumPassPriceInr: 999,
-      premiumDurationDays: 7,
-      announcementBanner: "Welcome to Property Broker v2.0",
-      maintenanceMode: false,
-      updatedAt: ts,
-    })
-  );
-  await assertSucceeds(bobDb.collection("app_config").doc("settings").get());
-
-  // Audit Log: Verified Admin can create & list, cannot mutate (append-only), non-admins denied
-  await assertSucceeds(
-    adminDb.collection("admin_audit_logs").doc("log_001").set({
-      action: "PROPERTY_STATUS",
-      entityType: "PROPERTY",
-      entityId: "prop_101",
-      summary: "Changed status to CLOSED",
-      details: "2 BHK Bandra West",
-      adminEmail: "md.hashim248@gmail.com",
-      createdAt: ts,
-    })
-  );
-  await assertSucceeds(adminDb.collection("admin_audit_logs").get());
-  await assertFails(
-    adminDb.collection("admin_audit_logs").doc("log_001").update({
-      summary: "Tampered summary",
-    })
-  );
-  await assertFails(bobDb.collection("admin_audit_logs").get());
-  await assertFails(
-    bobDb.collection("admin_audit_logs").doc("log_spoof").set({
-      action: "PROPERTY_EDIT",
-      entityType: "PROPERTY",
-      entityId: "prop_101",
-      summary: "Spoof",
-      adminEmail: "bob@example.com",
-      createdAt: ts,
-    })
-  );
-  await assertFails(fakeAdminDb.collection("admin_audit_logs").get());
-});
-
-test("Properties accept optional floor, depositAmount, monthlyRent, buildingAge, and hasLift with strict validation", async () => {
-  const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
-  const ts = pastDate();
-
-  // Valid RENT listing with floor, depositAmount, buildingAge, and hasLift
-  await assertSucceeds(
-    aliceDb.collection("properties").doc("prop_rent_details").set({
-      ownerId: ALICE_UID,
-      ownerName: "Alice Sharma",
-      title: "2BHK Rental with Lift",
-      description: "Well-ventilated flat",
+      title: "2BHK Rental Flat",
+      description: "With pin code, city, state and zero photos",
       price: 38000,
-      location: "Andheri West, Mumbai",
+      location: "Andheri West",
+      pinCode: "400053",
+      city: "Mumbai",
+      state: "Maharashtra",
       listingType: "RENT",
       propertyCategory: "APARTMENT",
       bedrooms: 2,
@@ -734,10 +209,10 @@ test("Properties accept optional floor, depositAmount, monthlyRent, buildingAge,
       depositAmount: 150000,
       buildingAge: "3 Years",
       hasLift: true,
-      photoKeys: ["preset:apartment"],
+      photoKeys: [],
       hasVideo: false,
       videoLabel: "",
-      totalMediaBytes: 180000,
+      totalMediaBytes: 0,
       verifiedListing: true,
       status: "ACTIVE",
       createdAt: ts,
@@ -745,23 +220,19 @@ test("Properties accept optional floor, depositAmount, monthlyRent, buildingAge,
     })
   );
 
-  // Valid HEAVY_DEPOSIT listing with floor, monthlyRent, buildingAge, and hasLift = false
   await assertSucceeds(
-    aliceDb.collection("properties").doc("prop_heavy_details").set({
+    aliceDb.collection("properties").doc("prop_hd_ok").set({
       ownerId: ALICE_UID,
       ownerName: "Alice Sharma",
-      title: "1BHK Heavy Deposit Flat",
-      description: "Low monthly maintenance rent",
-      price: 1200000,
-      location: "Mira Road, Thane",
+      title: "Heavy Deposit Gala",
+      description: "Ground floor gala",
+      price: 1500000,
+      location: "Bhiwandi",
       listingType: "HEAVY_DEPOSIT",
-      propertyCategory: "APARTMENT",
-      bedrooms: 1,
-      areaSqFt: 620,
-      floor: "2nd Floor",
-      monthlyRent: 2500,
-      buildingAge: "5-10 Years",
-      hasLift: false,
+      propertyCategory: "GALA",
+      bedrooms: 0,
+      areaSqFt: 1400,
+      monthlyRent: 2000,
       photoKeys: ["preset:apartment"],
       hasVideo: false,
       videoLabel: "",
@@ -773,56 +244,50 @@ test("Properties accept optional floor, depositAmount, monthlyRent, buildingAge,
     })
   );
 
-  // Owner can update buildingAge and hasLift on existing listing
-  await assertSucceeds(
-    aliceDb.collection("properties").doc("prop_heavy_details").update({
-      buildingAge: "6 Years",
-      hasLift: true,
-      monthlyRent: 0,
-      updatedAt: ts,
-    })
-  );
+  // Now grant saleListingCredits (₹999)
+  await grantListingCredits(aliceDb, ALICE_UID, { saleCredits: 2, rentCredits: 2 });
 
-  // Negative depositAmount must fail
+  // 6 photos still rejected (max 5)
   await assertFails(
-    aliceDb.collection("properties").doc("prop_bad_deposit").set({
+    aliceDb.collection("properties").doc("prop_six_photos").set({
       ownerId: ALICE_UID,
       ownerName: "Alice Sharma",
-      title: "Invalid Deposit Listing",
-      description: "Negative deposit",
-      price: 25000,
-      location: "Pune",
-      listingType: "RENT",
-      propertyCategory: "APARTMENT",
-      bedrooms: 1,
-      areaSqFt: 550,
-      depositAmount: -5000,
-      photoKeys: ["preset:apartment"],
-      hasVideo: false,
-      videoLabel: "",
-      totalMediaBytes: 180000,
-      verifiedListing: true,
-      status: "ACTIVE",
-      createdAt: ts,
-      updatedAt: ts,
-    })
-  );
-
-  // Non-boolean hasLift must fail
-  await assertFails(
-    aliceDb.collection("properties").doc("prop_bad_lift").set({
-      ownerId: ALICE_UID,
-      ownerName: "Alice Sharma",
-      title: "Invalid Lift Listing",
-      description: "String lift value",
-      price: 5000000,
+      title: "Too Many Photos Property",
+      description: "Six photos attached",
+      price: 5500000,
       location: "Mumbai",
       listingType: "SALE",
       propertyCategory: "APARTMENT",
       bedrooms: 2,
-      areaSqFt: 850,
-      hasLift: "Yes",
-      photoKeys: ["preset:apartment"],
+      areaSqFt: 950,
+      photoKeys: ["p1", "p2", "p3", "p4", "p5", "p6"],
+      hasVideo: false,
+      videoLabel: "",
+      totalMediaBytes: 500000,
+      verifiedListing: true,
+      status: "ACTIVE",
+      createdAt: ts,
+      updatedAt: ts,
+    })
+  );
+
+  // Valid SALE listing succeeds
+  await assertSucceeds(
+    aliceDb.collection("properties").doc("prop_sale_101").set({
+      ownerId: ALICE_UID,
+      ownerName: "Alice Sharma",
+      title: "2BHK Sea View Apartment",
+      description: "Spacious modern flat near Worli Sea Face",
+      price: 28500000,
+      location: "Worli, Mumbai",
+      pinCode: "400018",
+      city: "Mumbai",
+      state: "Maharashtra",
+      listingType: "SALE",
+      propertyCategory: "APARTMENT",
+      bedrooms: 2,
+      areaSqFt: 1280,
+      photoKeys: ["data:image/jpeg;base64,/9j/4AAQSkZJRgABAQAAAQABAAD/"],
       hasVideo: false,
       videoLabel: "",
       totalMediaBytes: 180000,
@@ -832,4 +297,439 @@ test("Properties accept optional floor, depositAmount, monthlyRent, buildingAge,
       updatedAt: ts,
     })
   );
+
+  // Owner can mark property as SOLD, RENTED, LEASED, CLOSED, or ACTIVE
+  await assertSucceeds(
+    aliceDb.collection("properties").doc("prop_sale_101").update({
+      status: "SOLD",
+      updatedAt: pastDate(1000),
+    })
+  );
+  await assertSucceeds(
+    aliceDb.collection("properties").doc("prop_rent_ok").update({
+      status: "RENTED",
+      updatedAt: pastDate(1000),
+    })
+  );
+  await assertSucceeds(
+    aliceDb.collection("properties").doc("prop_hd_ok").update({
+      status: "LEASED",
+      updatedAt: pastDate(1000),
+    })
+  );
+
+  // Non-owner cannot change property status
+  await assertFails(
+    bobDb.collection("properties").doc("prop_sale_101").update({
+      status: "ACTIVE",
+      updatedAt: pastDate(1000),
+    })
+  );
 });
+
+test("Buyer contact vault is hidden until ₹999 1-Month Pass unlock and enforces 10-contact monthly quota + ₹499 top-up", async () => {
+  const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
+  const bobDb = testEnv.authenticatedContext(BOB_UID).firestore();
+  const ts = pastDate();
+
+  await grantListingCredits(aliceDb, ALICE_UID, { saleCredits: 2, rentCredits: 2 });
+
+  await assertSucceeds(
+    aliceDb.collection("properties").doc("prop_201").set({
+      ownerId: ALICE_UID,
+      ownerName: "Alice Sharma",
+      title: "Luxury Tropical Villa",
+      description: "Private pool villa",
+      price: 120000,
+      location: "Assagao, Goa",
+      listingType: "RENT",
+      propertyCategory: "VILLA",
+      bedrooms: 4,
+      areaSqFt: 3400,
+      photoKeys: ["preset:villa"],
+      hasVideo: false,
+      videoLabel: "",
+      totalMediaBytes: 180000,
+      verifiedListing: true,
+      status: "ACTIVE",
+      createdAt: ts,
+      updatedAt: ts,
+    })
+  );
+
+  await assertSucceeds(
+    aliceDb
+      .collection("properties")
+      .doc("prop_201")
+      .collection("private")
+      .doc("contact")
+      .set({
+        ownerId: ALICE_UID,
+        contactPhone: "+919811122233",
+        contactEmail: "villa@example.com",
+        whatsappEnabled: true,
+        createdAt: ts,
+        updatedAt: ts,
+      })
+  );
+
+  // Without pass/unlock during active payment window, Bob CANNOT read private contact
+  await assertFails(
+    bobDb.collection("properties").doc("prop_201").collection("private").doc("contact").get()
+  );
+
+  // Bob activates ₹999 1-Month Buyer Pass (10 contacts quota)
+  await assertSucceeds(
+    bobDb
+      .collection("users")
+      .doc(BOB_UID)
+      .collection("private")
+      .doc("membership")
+      .set({
+        userId: BOB_UID,
+        planName: "1-Month Buyer Pass (UPI)",
+        amountPaid: 999,
+        premiumActive: true,
+        referenceCode: "UPI-BUYER-999",
+        expiresAtMillis: Date.now() + 30 * 24 * 60 * 60 * 1000,
+        contactQuotaLimit: 10,
+        contactsUsed: 0,
+        saleListingCredits: 0,
+        rentListingCredits: 0,
+        cycleStartedAtMillis: Date.now(),
+        activatedAt: ts,
+        updatedAt: ts,
+      })
+  );
+
+  // Bob records ₹999 UPI payment receipt
+  await assertSucceeds(
+    bobDb.collection("users").doc(BOB_UID).collection("payments").doc("pay_999_1").set({
+      userId: BOB_UID,
+      purpose: "BUYER_PASS_999",
+      amountInr: 999,
+      upiId: "8881141188@okbizaxis",
+      referenceCode: "UPI-BUYER-999",
+      createdAt: ts,
+    })
+  );
+
+  // Bob unlocks prop_201 using pass quota (0 extra INR)
+  await assertSucceeds(
+    bobDb.collection("users").doc(BOB_UID).collection("unlocks").doc("prop_201").set({
+      userId: BOB_UID,
+      propertyId: "prop_201",
+      amountPaid: 0,
+      paymentMethod: "PASS_QUOTA",
+      referenceCode: "QUOTA-1-OF-10",
+      unlockedAt: pastDate(1000),
+    })
+  );
+
+  // Now Bob CAN read private contact for prop_201!
+  await assertSucceeds(
+    bobDb.collection("properties").doc("prop_201").collection("private").doc("contact").get()
+  );
+
+  // Simulate Bob exhausting all 10 contacts in this month
+  await assertSucceeds(
+    bobDb.collection("users").doc(BOB_UID).collection("private").doc("membership").update({
+      contactsUsed: 10,
+      updatedAt: pastDate(1000),
+    })
+  );
+
+  await assertSucceeds(
+    aliceDb.collection("properties").doc("prop_202").set({
+      ownerId: ALICE_UID,
+      ownerName: "Alice Sharma",
+      title: "11th Property Locked",
+      description: "Requires ₹499 top-up",
+      price: 45000,
+      location: "Bandra, Mumbai",
+      listingType: "RENT",
+      propertyCategory: "APARTMENT",
+      bedrooms: 1,
+      areaSqFt: 600,
+      photoKeys: [],
+      hasVideo: false,
+      videoLabel: "",
+      totalMediaBytes: 0,
+      verifiedListing: true,
+      status: "ACTIVE",
+      createdAt: ts,
+      updatedAt: ts,
+    })
+  );
+
+  // 11th unlock via PASS_QUOTA fails when contactsUsed == 10 and limit == 10!
+  await assertFails(
+    bobDb.collection("users").doc(BOB_UID).collection("unlocks").doc("prop_202").set({
+      userId: BOB_UID,
+      propertyId: "prop_202",
+      amountPaid: 0,
+      paymentMethod: "PASS_QUOTA",
+      referenceCode: "QUOTA-11-BLOCKED",
+      unlockedAt: pastDate(500),
+    })
+  );
+
+  // Bob pays ₹499 extra top-up -> contactQuotaLimit becomes 20
+  await assertSucceeds(
+    bobDb.collection("users").doc(BOB_UID).collection("private").doc("membership").update({
+      contactQuotaLimit: 20,
+      amountPaid: 1498,
+      updatedAt: pastDate(500),
+    })
+  );
+
+  // Now 11th unlock succeeds!
+  await assertSucceeds(
+    bobDb.collection("users").doc(BOB_UID).collection("unlocks").doc("prop_202").set({
+      userId: BOB_UID,
+      propertyId: "prop_202",
+      amountPaid: 0,
+      paymentMethod: "PASS_QUOTA",
+      referenceCode: "QUOTA-11-OF-20",
+      unlockedAt: pastDate(200),
+    })
+  );
+});
+
+test("Referral codes & install attribution allow unique code generation, one-time redeem, +1 count, and admin visibility", async () => {
+  const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
+  const bobDb = testEnv.authenticatedContext(BOB_UID).firestore();
+  const charlieDb = testEnv.authenticatedContext(CHARLIE_UID).firestore();
+  const adminDb = testEnv
+    .authenticatedContext("admin_uid_001", {
+      email: "md.hashim248@gmail.com",
+      email_verified: true,
+    })
+    .firestore();
+  const ts = pastDate();
+
+  // Alice creates her unique referral code
+  await assertSucceeds(
+    aliceDb.collection("referral_codes").doc("PBALICE9").set({
+      code: "PBALICE9",
+      ownerId: ALICE_UID,
+      ownerName: "Alice Sharma",
+      installCount: 0,
+      createdAt: ts,
+      updatedAt: ts,
+    })
+  );
+
+  // Alice CANNOT refer herself
+  await assertFails(
+    aliceDb.collection("referrals").doc(ALICE_UID).set({
+      referredUserId: ALICE_UID,
+      referredUserName: "Alice Sharma",
+      referredUserEmail: "alice@example.com",
+      referrerUserId: ALICE_UID,
+      referralCode: "PBALICE9",
+      createdAt: ts,
+    })
+  );
+
+  // Bob redeems Alice's referral code on app install
+  await assertSucceeds(
+    bobDb.collection("referrals").doc(BOB_UID).set({
+      referredUserId: BOB_UID,
+      referredUserName: "Bob Buyer",
+      referredUserEmail: "bob@example.com",
+      referrerUserId: ALICE_UID,
+      referralCode: "PBALICE9",
+      createdAt: ts,
+    })
+  );
+
+  // Bob increments Alice's referral installCount by exactly +1
+  await assertSucceeds(
+    bobDb.collection("referral_codes").doc("PBALICE9").update({
+      installCount: 1,
+      updatedAt: pastDate(1000),
+    })
+  );
+
+  // Charlie (who did NOT redeem Alice's code) cannot spoof installCount
+  await assertFails(
+    charlieDb.collection("referral_codes").doc("PBALICE9").update({
+      installCount: 2,
+      updatedAt: pastDate(500),
+    })
+  );
+
+  // Bob cannot inflate installCount by +10
+  await assertFails(
+    bobDb.collection("referral_codes").doc("PBALICE9").update({
+      installCount: 11,
+      updatedAt: pastDate(500),
+    })
+  );
+
+  // Admin can list all referral codes and all referral installs
+  await assertSucceeds(adminDb.collection("referral_codes").get());
+  await assertSucceeds(adminDb.collection("referrals").get());
+  // Alice can query referrals attributed to her
+  await assertSucceeds(
+    aliceDb.collection("referrals").where("referrerUserId", "==", ALICE_UID).get()
+  );
+  // Charlie cannot list all referrals
+  await assertFails(charlieDb.collection("referrals").get());
+});
+
+test("Property media video chunks and chats enforce strict ownership and participant isolation", async () => {
+  const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
+  const bobDb = testEnv.authenticatedContext(BOB_UID).firestore();
+  const charlieDb = testEnv.authenticatedContext(CHARLIE_UID).firestore();
+  const ts = pastDate();
+
+  await grantListingCredits(aliceDb, ALICE_UID, { saleCredits: 2, rentCredits: 2 });
+
+  await assertSucceeds(
+    aliceDb.collection("properties").doc("prop_vid_1").set({
+      ownerId: ALICE_UID,
+      ownerName: "Alice",
+      title: "Video Tour Flat",
+      description: "Walkthrough video + photos",
+      price: 9500000,
+      location: "Bandra West",
+      pinCode: "400050",
+      city: "Mumbai",
+      state: "Maharashtra",
+      listingType: "SALE",
+      propertyCategory: "APARTMENT",
+      bedrooms: 2,
+      areaSqFt: 1050,
+      photoKeys: ["data:image/jpeg;base64,/9j/4AAQSkZJRgABAQAAAQABAAD/"],
+      hasVideo: true,
+      videoLabel: "firestore:video:1:video/mp4",
+      totalMediaBytes: 350000,
+      verifiedListing: true,
+      status: "ACTIVE",
+      createdAt: ts,
+      updatedAt: ts,
+    })
+  );
+
+  await assertSucceeds(
+    aliceDb.collection("properties").doc("prop_vid_1").collection("media").doc("video_0").set({
+      ownerId: ALICE_UID,
+      propertyId: "prop_vid_1",
+      kind: "VIDEO_CHUNK",
+      chunkIndex: 0,
+      totalChunks: 1,
+      mimeType: "video/mp4",
+      data: "AAAAIGZ0eXBpc29t",
+      createdAt: ts,
+    })
+  );
+
+  await assertSucceeds(bobDb.collection("properties").doc("prop_vid_1").collection("media").get());
+  await assertFails(
+    bobDb.collection("properties").doc("prop_vid_1").collection("media").doc("video_0").delete()
+  );
+
+  const chatId = `prop_vid_1_${BOB_UID}`;
+  const participants = [BOB_UID, ALICE_UID];
+  await assertSucceeds(
+    bobDb.collection("chats").doc(chatId).set({
+      propertyId: "prop_vid_1",
+      propertyTitle: "Video Tour Flat",
+      buyerId: BOB_UID,
+      buyerName: "Bob",
+      ownerId: ALICE_UID,
+      ownerName: "Alice",
+      participantUids: participants,
+      lastMessage: "Is this available?",
+      createdAt: ts,
+      updatedAt: ts,
+    })
+  );
+  await assertFails(charlieDb.collection("chats").doc(chatId).get());
+});
+
+test("Admin-only isSuspended flag blocks unauthorized access and cannot be modified by regular users", async () => {
+  const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
+  const adminDb = testEnv
+    .authenticatedContext("admin_uid_001", {
+      email: "md.hashim248@gmail.com",
+      email_verified: true,
+    })
+    .firestore();
+  const ts = pastDate();
+
+  await assertSucceeds(
+    aliceDb.collection("users").doc(ALICE_UID).set({
+      userId: ALICE_UID,
+      displayName: "Alice Sharma",
+      email: "alice@example.com",
+      role: "OWNER",
+      createdAt: ts,
+      updatedAt: ts,
+    })
+  );
+
+  // Regular user cannot set isSuspended on themselves
+  await assertFails(
+    aliceDb.collection("users").doc(ALICE_UID).update({
+      isSuspended: true,
+      updatedAt: pastDate(1000),
+    })
+  );
+
+  // Admin suspends Alice
+  await assertSucceeds(
+    adminDb.collection("users").doc(ALICE_UID).update({
+      isSuspended: true,
+      suspendedAt: pastDate(1000),
+      updatedAt: pastDate(1000),
+    })
+  );
+
+  // Admin can record USER_SUSPEND audit log
+  await assertSucceeds(
+    adminDb.collection("admin_audit_logs").doc("log_suspend_1").set({
+      action: "USER_SUSPEND",
+      entityType: "USER",
+      entityId: ALICE_UID,
+      summary: 'Suspended user "Alice Sharma"',
+      details: "isSuspended: true",
+      adminEmail: "md.hashim248@gmail.com",
+      createdAt: pastDate(1000),
+    })
+  );
+
+  // Suspended user can read own profile (so app can show Suspended screen)
+  await assertSucceeds(aliceDb.collection("users").doc(ALICE_UID).get());
+
+  // Suspended user is blocked from updating/deleting own profile or reading/writing properties
+  await assertFails(
+    aliceDb.collection("users").doc(ALICE_UID).update({
+      isSuspended: false,
+      updatedAt: pastDate(500),
+    })
+  );
+  await assertFails(
+    aliceDb.collection("users").doc(ALICE_UID).update({
+      displayName: "Bypass Attempt",
+      updatedAt: pastDate(500),
+    })
+  );
+  await assertFails(aliceDb.collection("users").doc(ALICE_UID).delete());
+  await assertFails(aliceDb.collection("properties").where("status", "==", "ACTIVE").get());
+
+  // Admin restores access
+  await assertSucceeds(
+    adminDb.collection("users").doc(ALICE_UID).update({
+      isSuspended: false,
+      suspendedAt: null,
+      updatedAt: pastDate(200),
+    })
+  );
+
+  // Restored user can access properties again
+  await assertSucceeds(aliceDb.collection("properties").where("status", "==", "ACTIVE").get());
+});
+

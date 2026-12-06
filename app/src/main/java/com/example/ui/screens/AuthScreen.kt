@@ -28,11 +28,16 @@ import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.OpenInNew
+import androidx.compose.material.icons.filled.CardGiftcard
 import androidx.compose.material.icons.filled.Forum
 import androidx.compose.material.icons.filled.HomeWork
+import androidx.compose.material.icons.filled.LocationCity
+import androidx.compose.material.icons.filled.Map
 import androidx.compose.material.icons.filled.NotificationsActive
 import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.Phone
+import androidx.compose.material.icons.filled.PinDrop
 import androidx.compose.material.icons.filled.VerifiedUser
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -73,7 +78,9 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.credentials.CredentialManager
+import com.example.BuildConfig
 import com.example.R
+import com.example.data.PinCodeLookupService
 import com.example.data.attemptAutoSignIn
 import com.example.data.onGoogleSignInClicked
 import com.example.ui.theme.BrokerBlue
@@ -83,7 +90,15 @@ import com.example.ui.theme.BrokerTeal
 
 @Composable
 fun AuthScreen(
-  onAuthSuccess: (preferredName: String?, preferredPhone: String?) -> Unit,
+  initialReferralCode: String = "",
+  onAuthSuccess: (
+    preferredName: String?,
+    preferredPhone: String?,
+    referralCode: String?,
+    preferredCity: String?,
+    preferredState: String?,
+    preferredPinCode: String?,
+  ) -> Unit,
 ) {
   val context = LocalContext.current
   val focusManager = LocalFocusManager.current
@@ -93,8 +108,23 @@ fun AuthScreen(
   var isCreateAccountMode by remember { mutableStateOf(false) }
   var fullName by remember { mutableStateOf("") }
   var phoneNumber by remember { mutableStateOf("") }
+  var pinCode by remember { mutableStateOf("") }
+  var city by remember { mutableStateOf("") }
+  var stateName by remember { mutableStateOf("") }
+  var referralCode by remember(initialReferralCode) { mutableStateOf(initialReferralCode) }
   var isLoading by remember { mutableStateOf(false) }
   var errorMessage by remember { mutableStateOf<String?>(null) }
+
+  LaunchedEffect(pinCode) {
+    val cleanPin = pinCode.trim()
+    if (PinCodeLookupService.isValidIndianPinCode(cleanPin)) {
+      val result = PinCodeLookupService.lookup(context, cleanPin)
+      if (result != null) {
+        if (result.city.isNotBlank()) city = result.city.take(80)
+        if (result.state.isNotBlank()) stateName = result.state.take(80)
+      }
+    }
+  }
 
   BackHandler(enabled = isCreateAccountMode) {
     isCreateAccountMode = false
@@ -105,7 +135,9 @@ fun AuthScreen(
     attemptAutoSignIn(
       context = context,
       credentialManager = credentialManager,
-      onAuthSuccess = { onAuthSuccess(null, null) },
+      onAuthSuccess = {
+        onAuthSuccess(null, null, referralCode.trim().takeIf { it.isNotEmpty() }, null, null, null)
+      },
       onUnauthenticated = {},
       scope = scope,
     )
@@ -125,6 +157,19 @@ fun AuthScreen(
         errorMessage = "Please enter a valid 10-digit mobile number."
         return
       }
+      if (city.trim().length < 2) {
+        errorMessage = "Please enter your city (or enter 6-digit Pin Code)."
+        return
+      }
+      if (stateName.trim().length < 2) {
+        errorMessage = "Please enter your state (or enter 6-digit Pin Code)."
+        return
+      }
+    }
+    val cleanRef = referralCode.trim().uppercase().filter(Char::isLetterOrDigit).take(20)
+    if (cleanRef.isNotEmpty() && cleanRef.length < 4) {
+      errorMessage = "Referral code must be at least 4 characters (or leave blank)."
+      return
     }
     isLoading = true
     onGoogleSignInClicked(
@@ -133,9 +178,16 @@ fun AuthScreen(
       onAuthSuccess = {
         isLoading = false
         if (isCreateAccountMode) {
-          onAuthSuccess(fullName.trim(), phoneNumber.trim())
+          onAuthSuccess(
+            fullName.trim(),
+            phoneNumber.trim(),
+            cleanRef.takeIf { it.isNotEmpty() },
+            city.trim().takeIf { it.isNotEmpty() },
+            stateName.trim().takeIf { it.isNotEmpty() },
+            pinCode.trim().filter(Char::isDigit).takeIf { it.isNotEmpty() },
+          )
         } else {
-          onAuthSuccess(null, null)
+          onAuthSuccess(null, null, cleanRef.takeIf { it.isNotEmpty() }, null, null, null)
         }
       },
       onAuthError = { msg ->
@@ -301,14 +353,93 @@ fun AuthScreen(
                 keyboardOptions =
                   KeyboardOptions(
                     keyboardType = KeyboardType.Phone,
-                    imeAction = ImeAction.Done,
+                    imeAction = ImeAction.Next,
                   ),
-                keyboardActions = KeyboardActions(onDone = { submitAuth() }),
+                keyboardActions = KeyboardActions(onNext = { focusManager.moveFocus(FocusDirection.Down) }),
                 singleLine = true,
                 modifier = Modifier.fillMaxWidth().testTag("signup_phone_input"),
               )
+
+              OutlinedTextField(
+                value = pinCode,
+                onValueChange = { pinCode = it.filter(Char::isDigit).take(6) },
+                label = { Text("Pin Code (Auto-fills City & State)") },
+                placeholder = { Text("e.g. 400001") },
+                leadingIcon = {
+                  Icon(Icons.Filled.PinDrop, contentDescription = null, tint = BrokerIndigo)
+                },
+                keyboardOptions =
+                  KeyboardOptions(
+                    keyboardType = KeyboardType.Number,
+                    imeAction = ImeAction.Next,
+                  ),
+                keyboardActions = KeyboardActions(onNext = { focusManager.moveFocus(FocusDirection.Down) }),
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth().testTag("signup_pincode_input"),
+              )
+
+              Row(
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                modifier = Modifier.fillMaxWidth(),
+              ) {
+                OutlinedTextField(
+                  value = city,
+                  onValueChange = { city = it.take(80) },
+                  label = { Text("City *") },
+                  placeholder = { Text("e.g. Mumbai") },
+                  leadingIcon = {
+                    Icon(Icons.Filled.LocationCity, contentDescription = null, tint = BrokerIndigo)
+                  },
+                  keyboardOptions =
+                    KeyboardOptions(
+                      capitalization = KeyboardCapitalization.Words,
+                      imeAction = ImeAction.Next,
+                    ),
+                  keyboardActions = KeyboardActions(onNext = { focusManager.moveFocus(FocusDirection.Down) }),
+                  singleLine = true,
+                  modifier = Modifier.weight(1f).testTag("signup_city_input"),
+                )
+                OutlinedTextField(
+                  value = stateName,
+                  onValueChange = { stateName = it.take(80) },
+                  label = { Text("State *") },
+                  placeholder = { Text("e.g. Maharashtra") },
+                  leadingIcon = {
+                    Icon(Icons.Filled.Map, contentDescription = null, tint = BrokerIndigo)
+                  },
+                  keyboardOptions =
+                    KeyboardOptions(
+                      capitalization = KeyboardCapitalization.Words,
+                      imeAction = ImeAction.Next,
+                    ),
+                  keyboardActions = KeyboardActions(onNext = { focusManager.moveFocus(FocusDirection.Down) }),
+                  singleLine = true,
+                  modifier = Modifier.weight(1f).testTag("signup_state_input"),
+                )
+              }
             }
           }
+
+          // Optional Referral Code field (available at install for both Login and Sign Up)
+          OutlinedTextField(
+            value = referralCode,
+            onValueChange = {
+              referralCode = it.uppercase().filter(Char::isLetterOrDigit).take(20)
+            },
+            label = { Text(stringResource(R.string.referral_code_optional_label)) },
+            placeholder = { Text(stringResource(R.string.referral_code_placeholder)) },
+            leadingIcon = {
+              Icon(Icons.Filled.CardGiftcard, contentDescription = null, tint = BrokerIndigo)
+            },
+            keyboardOptions =
+              KeyboardOptions(
+                capitalization = KeyboardCapitalization.Characters,
+                imeAction = ImeAction.Done,
+              ),
+            keyboardActions = KeyboardActions(onDone = { submitAuth() }),
+            singleLine = true,
+            modifier = Modifier.fillMaxWidth().testTag("auth_referral_code_input"),
+          )
 
           Surface(
             color = MaterialTheme.colorScheme.tertiaryContainer,
@@ -448,13 +579,32 @@ fun AuthScreen(
       Spacer(Modifier.height(16.dp))
 
       Text(
-        text = "By continuing, you agree to Property Broker's Terms & Conditions and Privacy Standards.",
+        text = "By continuing, you agree to Property Broker's Terms & Conditions and Privacy Policy.",
         style = MaterialTheme.typography.bodySmall,
         color = MaterialTheme.colorScheme.onSurfaceVariant,
         textAlign = TextAlign.Center,
       )
 
-      Spacer(Modifier.height(12.dp))
+      TextButton(
+        onClick = { openPrivacyPolicy(context) },
+        modifier = Modifier.testTag("auth_privacy_policy_link"),
+      ) {
+        Icon(
+          imageVector = Icons.AutoMirrored.Filled.OpenInNew,
+          contentDescription = null,
+          tint = BrokerIndigo,
+          modifier = Modifier.size(15.dp),
+        )
+        Spacer(Modifier.width(6.dp))
+        Text(
+          text = stringResource(R.string.privacy_policy_open_label),
+          style = MaterialTheme.typography.labelLarge,
+          fontWeight = FontWeight.SemiBold,
+          color = BrokerIndigo,
+        )
+      }
+
+      Spacer(Modifier.height(6.dp))
 
       Surface(
         color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.65f),
@@ -479,6 +629,27 @@ fun AuthScreen(
           )
         }
       }
+
+      Spacer(Modifier.height(14.dp))
+
+      Text(
+        text = stringResource(R.string.app_version_format, BuildConfig.VERSION_NAME),
+        style = MaterialTheme.typography.labelSmall,
+        fontWeight = FontWeight.Medium,
+        color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.85f),
+        textAlign = TextAlign.Center,
+        modifier = Modifier.fillMaxWidth().testTag("auth_app_version"),
+      )
+
+      Spacer(Modifier.height(2.dp))
+
+      Text(
+        text = stringResource(R.string.copyright_notice),
+        style = MaterialTheme.typography.labelSmall,
+        color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.8f),
+        textAlign = TextAlign.Center,
+        modifier = Modifier.fillMaxWidth().testTag("auth_copyright_notice"),
+      )
     }
   }
 }

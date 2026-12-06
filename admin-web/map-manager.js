@@ -89,11 +89,17 @@ export class PropertyMapManager {
 
       const marker = window.L.marker([coords.lat, coords.lng], { icon });
 
+      const badgeClass =
+        prop.listingType === "RENT"
+          ? "badge-rent"
+          : prop.listingType === "HEAVY_DEPOSIT"
+            ? "badge-heavy_deposit"
+            : "badge-sale";
       const popupEl = document.createElement("div");
       popupEl.className = "pb-map-popup";
       popupEl.innerHTML = `
         <div class="pb-map-popup-head">
-          <span class="badge badge-${prop.listingType?.toLowerCase() || "sale"}">${escapeHtml(getListingTypeLabel(prop.listingType))}</span>
+          <span class="badge ${badgeClass}">${escapeHtml(getListingTypeLabel(prop.listingType))}</span>
           <span class="badge ${isClosed ? "badge-closed" : "badge-active"}">${escapeHtml(prop.status || "ACTIVE")}</span>
         </div>
         <h4>${escapeHtml(prop.title)}</h4>

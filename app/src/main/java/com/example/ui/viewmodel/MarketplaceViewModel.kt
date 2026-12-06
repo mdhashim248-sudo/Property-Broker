@@ -15,18 +15,23 @@ import com.example.data.model.PropertyCategory
 import com.example.data.model.PropertyChat
 import com.example.data.model.PropertyListing
 import com.example.data.model.PropertySearchMatcher
+import com.example.data.model.ReferralCodeInfo
+import com.example.data.model.ReferralInstallRecord
 import com.example.data.model.UserProfile
 import com.example.data.model.UserRole
 import com.google.firebase.auth.FirebaseUser
 import com.google.firebase.firestore.FirebaseFirestoreException
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.flatMapLatest
+import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
@@ -179,8 +184,63 @@ class MarketplaceViewModel(
         initialValue = UiState.Loading,
       )
 
-  fun ensureProfile(user: FirebaseUser, preferredDisplayName: String? = null) {
-    viewModelScope.launch { propertyRepository.ensureUserProfile(user, preferredDisplayName) }
+  @OptIn(ExperimentalCoroutinesApi::class)
+  val myReferralCodeInfo: StateFlow<ReferralCodeInfo?> =
+    userProfile
+      .flatMapLatest { profile ->
+        val code = profile?.referralCode?.trim().orEmpty()
+        if (code.length >= 4) propertyRepository.observeReferralCodeInfo(code)
+        else flowOf(null)
+      }
+      .catch { error ->
+        unwrapFirestoreOrThrow(error, "referralCodeInfo")
+        emit(null)
+      }
+      .stateIn(
+        scope = viewModelScope,
+        started = SharingStarted.WhileSubscribed(STOP_TIMEOUT_MILLIS),
+        initialValue = null,
+      )
+
+  val myReferrals: StateFlow<List<ReferralInstallRecord>> =
+    propertyRepository
+      .observeMyReferrals(currentUserId)
+      .catch { error ->
+        unwrapFirestoreOrThrow(error, "myReferrals")
+        emit(emptyList())
+      }
+      .stateIn(
+        scope = viewModelScope,
+        started = SharingStarted.WhileSubscribed(STOP_TIMEOUT_MILLIS),
+        initialValue = emptyList(),
+      )
+
+  fun ensureProfile(
+    user: FirebaseUser,
+    preferredDisplayName: String? = null,
+    pendingReferralCode: String? = null,
+    preferredCity: String? = null,
+    preferredState: String? = null,
+    preferredPinCode: String? = null,
+    onReferralApplied: () -> Unit = {},
+  ) {
+    viewModelScope.launch {
+      propertyRepository
+        .ensureUserProfile(
+          user = user,
+          preferredDisplayName = preferredDisplayName,
+          pendingReferralCode = pendingReferralCode,
+          preferredCity = preferredCity,
+          preferredState = preferredState,
+          preferredPinCode = preferredPinCode,
+        )
+        .onSuccess { notice ->
+          if (!notice.isNullOrBlank()) {
+            _actionBanner.value = notice
+            onReferralApplied()
+          }
+        }
+    }
   }
 
   fun updateSearchQuery(query: String) {
@@ -235,6 +295,17 @@ class MarketplaceViewModel(
     }
   }
 
+  fun updateUserLocation(city: String, state: String, pinCode: String = "") {
+    viewModelScope.launch {
+      propertyRepository
+        .updateUserLocation(currentUserId, city, state, pinCode)
+        .onSuccess { _actionBanner.value = "Your City & State saved successfully." }
+        .onFailure { err ->
+          _actionBanner.value = extractFirestoreErrorMessage(err, "Unable to update location.")
+        }
+    }
+  }
+
   fun seedStarterListings(ownerName: String, ownerEmail: String) {
     if (_isSubmitting.value) return
     viewModelScope.launch {
@@ -275,6 +346,11 @@ class MarketplaceViewModel(
     monthlyRent: Long? = null,
     buildingAge: String = "",
     hasLift: Boolean? = null,
+    pinCode: String = "",
+    city: String = "",
+    state: String = "",
+    videoChunks: List<String> = emptyList(),
+    videoMimeType: String = "video/mp4",
     onCreated: (String) -> Unit,
   ) {
     if (_isSubmitting.value) return
@@ -304,6 +380,11 @@ class MarketplaceViewModel(
           monthlyRent = monthlyRent,
           buildingAge = buildingAge,
           hasLift = hasLift,
+          pinCode = pinCode,
+          city = city,
+          state = state,
+          videoChunks = videoChunks,
+          videoMimeType = videoMimeType,
         )
         .onSuccess { propertyId ->
           _actionBanner.value = "Property published with PII Vault protection."
@@ -316,18 +397,22 @@ class MarketplaceViewModel(
     }
   }
 
+  fun updatePropertyStatus(propertyId: String, status: ListingStatus) {
+    viewModelScope.launch {
+      propertyRepository
+        .updatePropertyStatus(propertyId, status)
+        .onSuccess { _actionBanner.value = "Listing marked as ${status.label}." }
+        .onFailure { err ->
+          _actionBanner.value = extractFirestoreErrorMessage(err, "Failed to update listing status.")
+        }
+    }
+  }
+
   fun togglePropertyStatus(property: PropertyListing) {
     val next =
       if (property.status == ListingStatus.ACTIVE.name) ListingStatus.CLOSED
       else ListingStatus.ACTIVE
-    viewModelScope.launch {
-      propertyRepository
-        .updatePropertyStatus(property.id, next)
-        .onSuccess { _actionBanner.value = "Listing marked as ${next.label}." }
-        .onFailure { err ->
-          _actionBanner.value = extractFirestoreErrorMessage(err, "Failed to update listing.")
-        }
-    }
+    updatePropertyStatus(property.id, next)
   }
 
   fun deleteProperty(propertyId: String) {
@@ -341,21 +426,86 @@ class MarketplaceViewModel(
     }
   }
 
-  fun activatePremiumPass(method: PaymentMethod, onSuccess: (String) -> Unit = {}) {
+  fun redeemReferralCode(
+    rawCode: String,
+    userName: String,
+    userEmail: String,
+    onSuccess: (String) -> Unit = {},
+  ) {
     if (_isSubmitting.value) return
     viewModelScope.launch {
       _isSubmitting.value = true
       propertyRepository
-        .activatePremiumPass(currentUserId, method)
-        .onSuccess { ref ->
-          _actionBanner.value = "7-Day Premium Pass activated ($ref)."
-          onSuccess(ref)
+        .redeemReferralCode(currentUserId, userName, userEmail, rawCode)
+        .onSuccess { applied ->
+          _actionBanner.value = "Referral code $applied applied successfully!"
+          onSuccess(applied)
         }
         .onFailure { err ->
-          _actionBanner.value = extractFirestoreErrorMessage(err, "Failed to activate pass.")
+          _actionBanner.value = extractFirestoreErrorMessage(err, "Could not apply referral code.")
         }
       _isSubmitting.value = false
     }
+  }
+
+  fun purchaseBuyerPass999(referenceCode: String, onSuccess: (String) -> Unit = {}) {
+    if (_isSubmitting.value) return
+    viewModelScope.launch {
+      _isSubmitting.value = true
+      val result = propertyRepository.purchaseBuyerPass999(currentUserId, referenceCode)
+      _isSubmitting.value = false
+      result
+        .onSuccess { ref ->
+          _actionBanner.value = "1-Month Buyer Pass (₹999) activated! 10 owner contacts & Map unlocked ($ref)."
+          onSuccess(ref)
+        }
+        .onFailure { err ->
+          _actionBanner.value = extractFirestoreErrorMessage(err, "Failed to activate 1-Month Pass.")
+        }
+    }
+  }
+
+  fun purchaseExtraContacts499(referenceCode: String, onSuccess: (String) -> Unit = {}) {
+    if (_isSubmitting.value) return
+    viewModelScope.launch {
+      _isSubmitting.value = true
+      val result = propertyRepository.purchaseExtraContacts499(currentUserId, referenceCode)
+      _isSubmitting.value = false
+      result
+        .onSuccess { ref ->
+          _actionBanner.value = "+10 extra owner contacts unlocked for ₹499 ($ref)."
+          onSuccess(ref)
+        }
+        .onFailure { err ->
+          _actionBanner.value = extractFirestoreErrorMessage(err, "Failed to add extra contacts.")
+        }
+    }
+  }
+
+  fun purchaseListingCredit(
+    listingType: ListingType,
+    referenceCode: String,
+    onSuccess: (String) -> Unit = {},
+  ) {
+    if (_isSubmitting.value) return
+    viewModelScope.launch {
+      _isSubmitting.value = true
+      val result = propertyRepository.purchaseListingCredit(currentUserId, listingType, referenceCode)
+      _isSubmitting.value = false
+      result
+        .onSuccess { ref ->
+          val fee = if (listingType == ListingType.SALE) "₹999" else "₹499"
+          _actionBanner.value = "${listingType.label} listing fee ($fee) verified ($ref). Saving your property..."
+          onSuccess(ref)
+        }
+        .onFailure { err ->
+          _actionBanner.value = extractFirestoreErrorMessage(err, "Failed to record listing payment.")
+        }
+    }
+  }
+
+  fun activatePremiumPass(method: PaymentMethod, onSuccess: (String) -> Unit = {}) {
+    _actionBanner.value = "Verified UPI payment is required to activate the 1-Month Buyer Pass."
   }
 
   suspend fun deleteUserAccountData(): Result<Unit> {

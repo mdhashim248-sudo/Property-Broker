@@ -4,6 +4,7 @@ import androidx.annotation.Keep
 import com.google.firebase.Timestamp
 import com.google.firebase.firestore.DocumentId
 import com.google.firebase.firestore.IgnoreExtraProperties
+import com.google.firebase.firestore.PropertyName
 import com.google.firebase.firestore.ServerTimestamp
 import java.text.NumberFormat
 import java.util.Locale
@@ -50,6 +51,9 @@ enum class UserRole(val label: String, val subtitle: String) {
 
 enum class ListingStatus(val label: String) {
   ACTIVE("Active"),
+  SOLD("Sold"),
+  RENTED("Rented"),
+  LEASED("Heavy Deposit Done"),
   CLOSED("Closed");
 
   companion object {
@@ -61,7 +65,8 @@ enum class ListingStatus(val label: String) {
 enum class PaymentMethod(val label: String) {
   UPI_VERIFIED("UPI Verified"),
   CARD_TOKEN("Card Token"),
-  DEMO_PASS("Verified Pass");
+  DEMO_PASS("Verified Pass"),
+  PASS_QUOTA("Buyer Pass Quota");
 
   companion object {
     fun fromRaw(raw: String?): PaymentMethod =
@@ -90,8 +95,47 @@ data class UserProfile(
   val email: String = "",
   val photoUrl: String? = null,
   val role: String = UserRole.BUYER.name,
+  val city: String = "",
+  val state: String = "",
+  val pinCode: String = "",
+  val appVersion: String = "",
+  val appVersionCode: Long = 0L,
+  val verified: Boolean = false,
+  @ServerTimestamp val verifiedAt: Timestamp? = null,
+  @get:PropertyName("isSuspended")
+  @PropertyName("isSuspended")
+  val isSuspended: Boolean = false,
+  @ServerTimestamp val suspendedAt: Timestamp? = null,
+  val referralCode: String = "",
+  val referredByCode: String = "",
+  val referredByUserId: String = "",
+  @ServerTimestamp val lastActiveAt: Timestamp? = null,
   @ServerTimestamp val createdAt: Timestamp? = null,
   @ServerTimestamp val updatedAt: Timestamp? = null,
+)
+
+@Keep
+@IgnoreExtraProperties
+data class ReferralCodeInfo(
+  @DocumentId val id: String = "",
+  val code: String = "",
+  val ownerId: String = "",
+  val ownerName: String = "",
+  val installCount: Long = 0L,
+  @ServerTimestamp val createdAt: Timestamp? = null,
+  @ServerTimestamp val updatedAt: Timestamp? = null,
+)
+
+@Keep
+@IgnoreExtraProperties
+data class ReferralInstallRecord(
+  @DocumentId val id: String = "",
+  val referredUserId: String = "",
+  val referredUserName: String = "",
+  val referredUserEmail: String = "",
+  val referrerUserId: String = "",
+  val referralCode: String = "",
+  @ServerTimestamp val createdAt: Timestamp? = null,
 )
 
 @Keep
@@ -104,6 +148,9 @@ data class PropertyListing(
   val description: String = "",
   val price: Long = 0L,
   val location: String = "",
+  val pinCode: String = "",
+  val city: String = "",
+  val state: String = "",
   val listingType: String = ListingType.SALE.name,
   val propertyCategory: String = PropertyCategory.APARTMENT.name,
   val bedrooms: Long = 1L,
@@ -125,9 +172,23 @@ data class PropertyListing(
   @ServerTimestamp val updatedAt: Timestamp? = null,
 )
 
+@Keep
+@IgnoreExtraProperties
+data class PropertyMediaChunk(
+  @DocumentId val id: String = "",
+  val ownerId: String = "",
+  val propertyId: String = "",
+  val kind: String = "VIDEO_CHUNK",
+  val chunkIndex: Long = 0L,
+  val totalChunks: Long = 1L,
+  val mimeType: String = "video/mp4",
+  val data: String = "",
+  @ServerTimestamp val createdAt: Timestamp? = null,
+)
+
 object PropertyMediaLimits {
-  const val MIN_PHOTOS = 1
-  const val MAX_PHOTOS = 10
+  const val MIN_PHOTOS = 0
+  const val MAX_PHOTOS = 5
   const val MAX_VIDEOS = 1
   const val MAX_TOTAL_BYTES = 8L * 1024L * 1024L
   const val PRESET_ESTIMATED_BYTES = 180_000L
@@ -160,8 +221,8 @@ data class ContactUnlock(
   @DocumentId val id: String = "",
   val userId: String = "",
   val propertyId: String = "",
-  val amountPaid: Long = 1000L,
-  val paymentMethod: String = PaymentMethod.UPI_VERIFIED.name,
+  val amountPaid: Long = 0L,
+  val paymentMethod: String = PaymentMethod.PASS_QUOTA.name,
   val referenceCode: String = "",
   @ServerTimestamp val unlockedAt: Timestamp? = null,
 )
@@ -171,14 +232,35 @@ data class ContactUnlock(
 data class PremiumMembership(
   @DocumentId val id: String = "",
   val userId: String = "",
-  val planName: String = "7-Day Premium Pass",
+  val planName: String = "1-Month Buyer Pass",
   val amountPaid: Long = 999L,
   val premiumActive: Boolean = false,
   val referenceCode: String = "",
   val expiresAtMillis: Long = 0L,
+  val contactQuotaLimit: Long = 10L,
+  val contactsUsed: Long = 0L,
+  val saleListingCredits: Long = 0L,
+  val rentListingCredits: Long = 0L,
+  val cycleStartedAtMillis: Long = 0L,
   @ServerTimestamp val activatedAt: Timestamp? = null,
   @ServerTimestamp val updatedAt: Timestamp? = null,
-)
+) {
+  fun isBuyerPassActive(nowMillis: Long = System.currentTimeMillis()): Boolean =
+    premiumActive && expiresAtMillis > nowMillis
+
+  fun effectiveQuotaLimit(): Long = if (contactQuotaLimit > 0L) contactQuotaLimit else 10L
+
+  fun remainingContacts(nowMillis: Long = System.currentTimeMillis()): Long {
+    if (!isBuyerPassActive(nowMillis)) return 0L
+    return (effectiveQuotaLimit() - contactsUsed).coerceAtLeast(0L)
+  }
+
+  fun hasCreditFor(listingType: ListingType): Boolean =
+    when (listingType) {
+      ListingType.SALE -> saleListingCredits >= 1L
+      ListingType.RENT, ListingType.HEAVY_DEPOSIT -> rentListingCredits >= 1L
+    }
+}
 
 @Keep
 @IgnoreExtraProperties
@@ -285,6 +367,41 @@ object PropertyFormatters {
     val tail = cleaned.takeLast(3)
     return "+91 ••••••$tail"
   }
+
+  fun formatFullLocation(property: PropertyListing): String =
+    formatFullLocation(
+      location = property.location,
+      city = property.city,
+      state = property.state,
+      pinCode = property.pinCode,
+    )
+
+  fun formatFullLocation(
+    location: String,
+    city: String,
+    state: String,
+    pinCode: String,
+  ): String {
+    val cleanLoc = location.trim()
+    val cleanCity = city.trim()
+    val cleanState = state.trim()
+    val cleanPin = pinCode.trim()
+
+    val parts = mutableListOf<String>()
+    if (cleanLoc.isNotEmpty()) parts.add(cleanLoc)
+    if (cleanCity.isNotEmpty() && !cleanLoc.contains(cleanCity, ignoreCase = true)) {
+      parts.add(cleanCity)
+    }
+    if (cleanState.isNotEmpty() && !cleanLoc.contains(cleanState, ignoreCase = true) && !cleanCity.equals(cleanState, ignoreCase = true)) {
+      parts.add(cleanState)
+    }
+    val base = parts.joinToString(", ")
+    return when {
+      cleanPin.isNotEmpty() && base.isNotEmpty() && !base.contains(cleanPin) -> "$base - $cleanPin"
+      cleanPin.isNotEmpty() && base.isEmpty() -> cleanPin
+      else -> base
+    }
+  }
 }
 
 object PropertySearchMatcher {
@@ -303,6 +420,9 @@ object PropertySearchMatcher {
     val matchesText =
       item.title.lowercase(Locale.ROOT).contains(q) ||
         item.location.lowercase(Locale.ROOT).contains(q) ||
+        item.city.lowercase(Locale.ROOT).contains(q) ||
+        item.state.lowercase(Locale.ROOT).contains(q) ||
+        item.pinCode.lowercase(Locale.ROOT).contains(q) ||
         item.description.lowercase(Locale.ROOT).contains(q) ||
         item.ownerName.lowercase(Locale.ROOT).contains(q) ||
         item.floor.lowercase(Locale.ROOT).contains(q) ||

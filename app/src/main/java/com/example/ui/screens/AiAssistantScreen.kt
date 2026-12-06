@@ -271,7 +271,11 @@ fun AiAssistantScreen(
               verticalArrangement = Arrangement.spacedBy(10.dp),
               modifier = Modifier.fillMaxSize().testTag("ai_messages_list"),
             ) {
-              items(uiState.messages, key = { it.id }) { msg ->
+              items(
+                items = uiState.messages,
+                key = { it.id },
+                contentType = { if (it.isUser) "ai_user_msg" else "ai_reply_msg" },
+              ) { msg ->
                 AiMessageBubble(message = msg)
               }
             }

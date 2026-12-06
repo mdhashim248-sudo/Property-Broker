@@ -113,44 +113,22 @@ class ExampleRobolectricTest {
         set(2027, Calendar.JANUARY, 1, 0, 0, 0)
         set(Calendar.MILLISECOND, 0)
       }.timeInMillis
+    val feb1Start =
+      Calendar.getInstance(utc).apply {
+        set(2027, Calendar.FEBRUARY, 1, 0, 0, 0)
+        set(Calendar.MILLISECOND, 0)
+      }.timeInMillis
 
-    // Through 31 Dec 2026: Premium hidden, Add Property and Contact Viewing free for all
-    assertFalse(PremiumSchedule.isPremiumFeatureEnabled(dec31End, utc))
-    assertTrue(PremiumSchedule.isFreeAccessPeriod(dec31End, utc))
-    assertTrue(PremiumSchedule.canAddProperty(hasActivePremium = false, nowMillis = dec31End, timeZone = utc))
-    assertTrue(
-      PremiumSchedule.canViewContact(
-        isOwner = false,
-        isUnlocked = false,
-        hasActivePremium = false,
-        nowMillis = dec31End,
-        timeZone = utc,
-      )
-    )
-
-    // Starting 1 Jan 2027: Premium active for Add Property and Buyer/Renter contact viewing
-    assertTrue(PremiumSchedule.isPremiumFeatureEnabled(jan1Start, utc))
-    assertFalse(PremiumSchedule.isFreeAccessPeriod(jan1Start, utc))
-    assertFalse(PremiumSchedule.canAddProperty(hasActivePremium = false, nowMillis = jan1Start, timeZone = utc))
-    assertTrue(PremiumSchedule.canAddProperty(hasActivePremium = true, nowMillis = jan1Start, timeZone = utc))
-    assertFalse(
-      PremiumSchedule.canViewContact(
-        isOwner = false,
-        isUnlocked = false,
-        hasActivePremium = false,
-        nowMillis = jan1Start,
-        timeZone = utc,
-      )
-    )
-    assertTrue(
-      PremiumSchedule.canViewContact(
-        isOwner = false,
-        isUnlocked = false,
-        hasActivePremium = true,
-        nowMillis = jan1Start,
-        timeZone = utc,
-      )
-    )
+    // Scheduled Premium plan is completely removed — free before and after 1 Jan / 1 Feb 2027
+    listOf(dec31End, jan1Start, feb1Start).forEach { timestamp ->
+      assertFalse(PremiumSchedule.isPaymentSystemLive(timestamp))
+      assertFalse(PremiumSchedule.isPremiumFeatureEnabled(timestamp))
+      assertTrue(PremiumSchedule.isFreeAccessPeriod(timestamp))
+      assertTrue(PremiumSchedule.canAddProperty(ListingType.SALE, membership = null, nowMillis = timestamp))
+      assertTrue(PremiumSchedule.canAddProperty(ListingType.RENT, membership = null, nowMillis = timestamp))
+      assertTrue(PremiumSchedule.canViewMap(isOwner = false, membership = null, nowMillis = timestamp))
+      assertTrue(PremiumSchedule.canViewContact(isOwner = false, isUnlocked = false, nowMillis = timestamp))
+    }
   }
 
   @Test

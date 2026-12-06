@@ -172,7 +172,11 @@ fun QuickPropertyFilterRow(
       }
     }
 
-    items(QuickFilterChips, key = { it.key }) { spec ->
+    items(
+      items = QuickFilterChips,
+      key = { it.key },
+      contentType = { "quick_filter_chip" },
+    ) { spec ->
       val isSelected =
         when (spec) {
           is QuickFilterChipSpec.CategoryChip -> selectedCategory == spec.category

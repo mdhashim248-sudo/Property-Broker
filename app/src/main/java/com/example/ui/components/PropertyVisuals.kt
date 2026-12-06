@@ -49,11 +49,35 @@ import androidx.compose.ui.unit.dp
 import coil.compose.AsyncImage
 import coil.request.CachePolicy
 import coil.request.ImageRequest
+import coil.size.Precision
 import com.example.R
 import com.example.data.model.ListingType
 import com.example.data.model.PropertyCategory
 import com.example.data.model.PropertyFormatters
 import com.example.data.model.PropertyListing
+
+import com.example.data.PropertyMediaEncoder
+
+private fun isDataImageUri(raw: String): Boolean {
+  val lower = raw.trim().lowercase()
+  return lower.startsWith("data:image/jpeg;base64,") ||
+    lower.startsWith("data:image/jpg;base64,") ||
+    lower.startsWith("data:image/png;base64,") ||
+    lower.startsWith("data:image/webp;base64,")
+}
+
+private fun isSafePhotoUri(raw: String): Boolean {
+  val trimmed = raw.trim()
+  if (trimmed.isEmpty()) return false
+  if (isDataImageUri(trimmed)) {
+    return trimmed.length <= 250_000
+  }
+  if (trimmed.length > 2048) return false
+  val lower = trimmed.lowercase()
+  return lower.startsWith("https://") ||
+    lower.startsWith("content://media/") ||
+    lower.startsWith("content://com.android.providers.media")
+}
 
 @Composable
 fun PropertyPhotoImage(
@@ -80,13 +104,22 @@ fun PropertyPhotoImage(
         modifier = modifier,
       )
     }
-    !photoKey.isNullOrBlank() -> {
+    !photoKey.isNullOrBlank() && isSafePhotoUri(photoKey) -> {
       val context = LocalContext.current
       val request =
         androidx.compose.runtime.remember(context, photoKey) {
+          val trimmed = photoKey.trim()
+          val imageData: Any =
+            if (isDataImageUri(trimmed)) {
+              PropertyMediaEncoder.decodeBase64DataUriToBytes(trimmed) ?: trimmed
+            } else {
+              trimmed
+            }
           ImageRequest.Builder(context)
-            .data(photoKey)
-            .crossfade(160)
+            .data(imageData)
+            .crossfade(140)
+            .precision(Precision.INEXACT)
+            .allowHardware(true)
             .memoryCachePolicy(CachePolicy.ENABLED)
             .diskCachePolicy(CachePolicy.ENABLED)
             .build()
@@ -306,7 +339,7 @@ fun PropertyListingCard(
           )
           Spacer(Modifier.width(4.dp))
           Text(
-            text = property.location,
+            text = PropertyFormatters.formatFullLocation(property),
             style = MaterialTheme.typography.bodyMedium,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
             maxLines = 1,

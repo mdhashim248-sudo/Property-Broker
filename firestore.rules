@@ -24,8 +24,19 @@ service cloud.firestore {
              request.auth.token.email == 'md.hashim248@gmail.com';
     }
 
+    function isNotSuspended() {
+      return isAdmin() ||
+             !exists(/databases/$(database)/documents/users/$(request.auth.uid)) ||
+             !('isSuspended' in get(/databases/$(database)/documents/users/$(request.auth.uid)).data) ||
+             get(/databases/$(database)/documents/users/$(request.auth.uid)).data.isSuspended != true;
+    }
+
     function isValidId(id) {
       return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isValidReferralCode(code) {
+      return code is string && code.size() >= 4 && code.size() <= 20 && code.matches('^[A-Z0-9]+$');
     }
 
     function incoming() {
@@ -40,13 +51,65 @@ service cloud.firestore {
       return ts is timestamp && ts <= request.time;
     }
 
+    // Payment Schedule:
+    // - Live Testing Window: active right now until 2:00 PM IST on 23 Nov 2026 (08:30 UTC = +510 mins)
+    // - Hold Window (100% Free): from 2:00 PM IST 23 Nov 2026 through 31 January 2027
+    // - Permanent Activation: from 1 February 2027 onward
+    function isFreeHoldPeriod() {
+      return request.time >= (timestamp.date(2026, 11, 23) + duration.value(510, 'm')) &&
+             request.time < timestamp.date(2027, 2, 1);
+    }
+
     // --- Entity Validation Blueprints ---
     function isValidUserProfile(data, targetUserId) {
       return data.userId is string && data.userId == targetUserId &&
              data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 80 &&
              data.role in ['BUYER', 'OWNER', 'RENTER', 'BOTH'] &&
              (!('email' in data) || (data.email is string && data.email.size() <= 160)) &&
-             (!('photoUrl' in data) || data.photoUrl == null || (data.photoUrl is string && data.photoUrl.size() <= 600));
+             (!('photoUrl' in data) || data.photoUrl == null || (data.photoUrl is string && data.photoUrl.size() <= 600)) &&
+             (!('city' in data) || (data.city is string && data.city.size() <= 80)) &&
+             (!('state' in data) || (data.state is string && data.state.size() <= 80)) &&
+             (!('pinCode' in data) || (data.pinCode is string && data.pinCode.size() <= 12)) &&
+             (!('appVersion' in data) || (data.appVersion is string && data.appVersion.size() <= 32)) &&
+             (!('appVersionCode' in data) || (data.appVersionCode is int && data.appVersionCode >= 0 && data.appVersionCode <= 1000000)) &&
+             (!('verified' in data) || data.verified is bool) &&
+             (!('verifiedAt' in data) || data.verifiedAt == null || isValidTimestamp(data.verifiedAt)) &&
+             (!('isSuspended' in data) || data.isSuspended is bool) &&
+             (!('suspendedAt' in data) || data.suspendedAt == null || isValidTimestamp(data.suspendedAt)) &&
+             (!('referralCode' in data) || data.referralCode == '' || isValidReferralCode(data.referralCode)) &&
+             (!('referredByCode' in data) || data.referredByCode == '' || isValidReferralCode(data.referredByCode)) &&
+             (!('referredByUserId' in data) || (data.referredByUserId is string && data.referredByUserId.size() <= 128));
+    }
+
+    function isValidReferralCodeDoc(data, codeId) {
+      return data.code is string && data.code == codeId && isValidReferralCode(codeId) &&
+             data.ownerId is string && data.ownerId.size() >= 1 && data.ownerId.size() <= 128 &&
+             data.ownerName is string && data.ownerName.size() >= 1 && data.ownerName.size() <= 80 &&
+             data.installCount is int && data.installCount >= 0 && data.installCount <= 10000000;
+    }
+
+    function isValidReferralInstall(data, targetUid) {
+      return data.referredUserId is string && data.referredUserId == targetUid &&
+             data.referredUserName is string && data.referredUserName.size() >= 1 && data.referredUserName.size() <= 80 &&
+             (!('referredUserEmail' in data) || (data.referredUserEmail is string && data.referredUserEmail.size() <= 160)) &&
+             data.referrerUserId is string && data.referrerUserId.size() >= 1 && data.referrerUserId.size() <= 128 &&
+             data.referrerUserId != targetUid &&
+             isValidReferralCode(data.referralCode);
+    }
+
+    function isValidPhotoKey(val) {
+      return val is string && val.size() >= 1 && val.size() <= 180000;
+    }
+
+    function isValidPropertyMediaChunk(data, propertyId) {
+      return data.ownerId is string && data.ownerId.size() >= 1 && data.ownerId.size() <= 128 &&
+             data.propertyId is string && data.propertyId == propertyId &&
+             data.kind in ['VIDEO_CHUNK'] &&
+             data.chunkIndex is int && data.chunkIndex >= 0 && data.chunkIndex <= 20 &&
+             data.totalChunks is int && data.totalChunks >= 1 && data.totalChunks <= 20 &&
+             data.chunkIndex < data.totalChunks &&
+             data.mimeType is string && data.mimeType.size() >= 5 && data.mimeType.size() <= 64 &&
+             data.data is string && data.data.size() >= 1 && data.data.size() <= 750000;
     }
 
     function isValidProperty(data) {
@@ -56,6 +119,9 @@ service cloud.firestore {
              data.description is string && data.description.size() <= 1200 &&
              data.price is int && data.price >= 1 && data.price <= 10000000000 &&
              data.location is string && data.location.size() >= 2 && data.location.size() <= 120 &&
+             (!('pinCode' in data) || (data.pinCode is string && data.pinCode.size() <= 12)) &&
+             (!('city' in data) || (data.city is string && data.city.size() <= 80)) &&
+             (!('state' in data) || (data.state is string && data.state.size() <= 80)) &&
              data.listingType in ['SALE', 'RENT', 'HEAVY_DEPOSIT'] &&
              data.propertyCategory in ['APARTMENT', 'VILLA', 'SHOP', 'GALA', 'HOUSE', 'OFFICE', 'STUDIO', 'COMMERCIAL', 'PLOT'] &&
              data.bedrooms is int && data.bedrooms >= 0 && data.bedrooms <= 20 &&
@@ -67,13 +133,17 @@ service cloud.firestore {
              (!('monthlyRent' in data) || (data.monthlyRent is int && data.monthlyRent >= 0 && data.monthlyRent <= 10000000000)) &&
              (!('buildingAge' in data) || (data.buildingAge is string && data.buildingAge.size() <= 40)) &&
              (!('hasLift' in data) || data.hasLift is bool) &&
-             data.photoKeys is list && data.photoKeys.size() >= 1 && data.photoKeys.size() <= 10 &&
-             data.photoKeys[0] is string && data.photoKeys[0].size() >= 1 && data.photoKeys[0].size() <= 500 &&
+             data.photoKeys is list && data.photoKeys.size() >= 0 && data.photoKeys.size() <= 5 &&
+             (data.photoKeys.size() < 1 || isValidPhotoKey(data.photoKeys[0])) &&
+             (data.photoKeys.size() < 2 || isValidPhotoKey(data.photoKeys[1])) &&
+             (data.photoKeys.size() < 3 || isValidPhotoKey(data.photoKeys[2])) &&
+             (data.photoKeys.size() < 4 || isValidPhotoKey(data.photoKeys[3])) &&
+             (data.photoKeys.size() < 5 || isValidPhotoKey(data.photoKeys[4])) &&
              data.hasVideo is bool &&
              data.videoLabel is string && data.videoLabel.size() <= 300 &&
              data.totalMediaBytes is int && data.totalMediaBytes >= 0 && data.totalMediaBytes <= 8388608 &&
              data.verifiedListing is bool &&
-             data.status in ['ACTIVE', 'CLOSED'];
+             data.status in ['ACTIVE', 'SOLD', 'RENTED', 'LEASED', 'CLOSED'];
     }
 
     function isValidPropertyContact(data) {
@@ -86,18 +156,31 @@ service cloud.firestore {
     function isValidUnlock(data) {
       return data.userId is string && data.userId == request.auth.uid &&
              data.propertyId is string && isValidId(data.propertyId) &&
-             data.amountPaid is int && data.amountPaid >= 999 && data.amountPaid <= 10000 &&
-             data.paymentMethod in ['UPI_VERIFIED', 'CARD_TOKEN', 'DEMO_PASS'] &&
+             data.amountPaid is int && data.amountPaid >= 0 && data.amountPaid <= 10000 &&
+             data.paymentMethod in ['UPI_VERIFIED', 'CARD_TOKEN', 'DEMO_PASS', 'PASS_QUOTA'] &&
+             data.referenceCode is string && data.referenceCode.size() >= 4 && data.referenceCode.size() <= 64;
+    }
+
+    function isValidPaymentReceipt(data, targetUserId) {
+      return data.userId is string && data.userId == targetUserId &&
+             data.purpose in ['SALE_LISTING_999', 'RENT_LISTING_499', 'BUYER_PASS_999', 'EXTRA_CONTACTS_499'] &&
+             data.amountInr is int && data.amountInr in [499, 999] &&
+             data.upiId is string && data.upiId.size() >= 4 && data.upiId.size() <= 80 &&
              data.referenceCode is string && data.referenceCode.size() >= 4 && data.referenceCode.size() <= 64;
     }
 
     function isValidMembership(data, targetUserId) {
       return data.userId is string && data.userId == targetUserId &&
              data.planName is string && data.planName.size() >= 3 && data.planName.size() <= 80 &&
-             data.amountPaid is int && data.amountPaid >= 0 && data.amountPaid <= 10000 &&
+             data.amountPaid is int && data.amountPaid >= 0 && data.amountPaid <= 100000 &&
              data.premiumActive is bool &&
              data.referenceCode is string && data.referenceCode.size() >= 4 && data.referenceCode.size() <= 64 &&
-             data.expiresAtMillis is int && data.expiresAtMillis >= 0;
+             data.expiresAtMillis is int && data.expiresAtMillis >= 0 &&
+             (!('contactQuotaLimit' in data) || (data.contactQuotaLimit is int && data.contactQuotaLimit >= 0 && data.contactQuotaLimit <= 1000)) &&
+             (!('contactsUsed' in data) || (data.contactsUsed is int && data.contactsUsed >= 0 && data.contactsUsed <= 1000)) &&
+             (!('saleListingCredits' in data) || (data.saleListingCredits is int && data.saleListingCredits >= 0 && data.saleListingCredits <= 100)) &&
+             (!('rentListingCredits' in data) || (data.rentListingCredits is int && data.rentListingCredits >= 0 && data.rentListingCredits <= 100)) &&
+             (!('cycleStartedAtMillis' in data) || (data.cycleStartedAtMillis is int && data.cycleStartedAtMillis >= 0));
     }
 
     function isValidChat(data) {
@@ -126,10 +209,29 @@ service cloud.firestore {
              get(/databases/$(database)/documents/users/$(uid)/private/membership).data.premiumActive == true;
     }
 
+    function hasRemainingContactQuota(uid) {
+      let m = get(/databases/$(database)/documents/users/$(uid)/private/membership).data;
+      let quota = ('contactQuotaLimit' in m) ? m.contactQuotaLimit : 10;
+      let used = ('contactsUsed' in m) ? m.contactsUsed : 0;
+      return m.premiumActive == true && used < quota;
+    }
+
+    function hasListingCreditForType(uid, listingType) {
+      return exists(/databases/$(database)/documents/users/$(uid)/private/membership) &&
+             (
+               (listingType == 'SALE' &&
+                 'saleListingCredits' in get(/databases/$(database)/documents/users/$(uid)/private/membership).data &&
+                 get(/databases/$(database)/documents/users/$(uid)/private/membership).data.saleListingCredits >= 1) ||
+               ((listingType == 'RENT' || listingType == 'HEAVY_DEPOSIT') &&
+                 'rentListingCredits' in get(/databases/$(database)/documents/users/$(uid)/private/membership).data &&
+                 get(/databases/$(database)/documents/users/$(uid)/private/membership).data.rentListingCredits >= 1)
+             );
+    }
+
     function isValidAuditLog(data) {
       return data.action in [
                'PROPERTY_CREATE', 'PROPERTY_EDIT', 'PROPERTY_STATUS', 'PROPERTY_VERIFY', 'PROPERTY_DELETE',
-               'USER_ROLE', 'USER_DELETE', 'PASS_GRANT', 'PASS_REVOKE', 'CHAT_DELETE', 'SETTINGS_UPDATE'
+               'USER_ROLE', 'USER_VERIFY', 'USER_SUSPEND', 'USER_DELETE', 'PASS_GRANT', 'PASS_REVOKE', 'CHAT_DELETE', 'SETTINGS_UPDATE'
              ] &&
              data.entityType in ['PROPERTY', 'USER', 'MEMBERSHIP', 'CHAT', 'SETTINGS'] &&
              data.entityId is string && data.entityId.size() >= 1 && data.entityId.size() <= 128 &&
@@ -158,6 +260,67 @@ service cloud.firestore {
       allow delete: if isAdmin() && isValidId(logId);
     }
 
+    // --- 0c. Referral Code Directory (Unique code -> owner & verified install count) ---
+    match /referral_codes/{code} {
+      allow get: if isSignedIn() && isValidReferralCode(code);
+      allow list: if isAdmin() || (isSignedIn() && existing().ownerId == request.auth.uid);
+      allow create: if isSignedIn() &&
+                       isNotSuspended() &&
+                       isValidReferralCode(code) &&
+                       incoming().ownerId == request.auth.uid &&
+                       incoming().installCount == 0 &&
+                       incoming().keys().hasAll(['code', 'ownerId', 'ownerName', 'installCount', 'createdAt', 'updatedAt']) &&
+                       incoming().keys().hasOnly(['code', 'ownerId', 'ownerName', 'installCount', 'createdAt', 'updatedAt']) &&
+                       isValidTimestamp(incoming().createdAt) &&
+                       isValidTimestamp(incoming().updatedAt) &&
+                       isValidReferralCodeDoc(incoming(), code);
+      allow update: if isSignedIn() &&
+                       isNotSuspended() &&
+                       isValidReferralCode(code) &&
+                       isValidReferralCodeDoc(incoming(), code) &&
+                       incoming().code == existing().code &&
+                       incoming().ownerId == existing().ownerId &&
+                       incoming().createdAt == existing().createdAt &&
+                       isValidTimestamp(incoming().updatedAt) &&
+                       (
+                         isAdmin() ||
+                         (
+                           existing().ownerId == request.auth.uid &&
+                           incoming().installCount == existing().installCount &&
+                           incoming().diff(existing()).affectedKeys().hasOnly(['ownerName', 'updatedAt'])
+                         ) ||
+                         (
+                           existing().ownerId != request.auth.uid &&
+                           incoming().installCount == existing().installCount + 1 &&
+                           incoming().diff(existing()).affectedKeys().hasOnly(['installCount', 'updatedAt']) &&
+                           exists(/databases/$(database)/documents/referrals/$(request.auth.uid)) &&
+                           get(/databases/$(database)/documents/referrals/$(request.auth.uid)).data.referralCode == code &&
+                           get(/databases/$(database)/documents/referrals/$(request.auth.uid)).data.referrerUserId == existing().ownerId
+                         )
+                       );
+      allow delete: if isAdmin() || (isSignedIn() && isNotSuspended() && existing().ownerId == request.auth.uid);
+    }
+
+    // --- 0d. Referral Installs Log (One immutable attribution per referred user) ---
+    match /referrals/{referredUserId} {
+      allow get: if isAdmin() ||
+                    isOwner(referredUserId) ||
+                    (isSignedIn() && isNotSuspended() && existing().referrerUserId == request.auth.uid);
+      allow list: if isAdmin() ||
+                     (isSignedIn() && isNotSuspended() && existing().referrerUserId == request.auth.uid);
+      allow create: if isOwner(referredUserId) &&
+                       isNotSuspended() &&
+                       isValidId(referredUserId) &&
+                       incoming().keys().hasAll(['referredUserId', 'referredUserName', 'referrerUserId', 'referralCode', 'createdAt']) &&
+                       incoming().keys().hasOnly(['referredUserId', 'referredUserName', 'referredUserEmail', 'referrerUserId', 'referralCode', 'createdAt']) &&
+                       isValidTimestamp(incoming().createdAt) &&
+                       isValidReferralInstall(incoming(), referredUserId) &&
+                       exists(/databases/$(database)/documents/referral_codes/$(incoming().referralCode)) &&
+                       get(/databases/$(database)/documents/referral_codes/$(incoming().referralCode)).data.ownerId == incoming().referrerUserId;
+      allow update: if false;
+      allow delete: if isAdmin();
+    }
+
     // --- 1. User Profiles (PII-isolated to owner + verified Admin) ---
     match /users/{userId} {
       allow get: if (isOwner(userId) || isAdmin()) && isValidId(userId);
@@ -166,24 +329,41 @@ service cloud.firestore {
                        isValidId(userId) &&
                        incoming().userId == request.auth.uid &&
                        incoming().keys().hasAll(['userId', 'displayName', 'role', 'createdAt', 'updatedAt']) &&
-                       incoming().keys().hasOnly(['userId', 'displayName', 'email', 'photoUrl', 'role', 'createdAt', 'updatedAt']) &&
+                       incoming().keys().hasOnly([
+                         'userId', 'displayName', 'email', 'photoUrl', 'role',
+                         'city', 'state', 'pinCode', 'appVersion', 'appVersionCode',
+                         'referralCode', 'referredByCode', 'referredByUserId',
+                         'lastActiveAt', 'createdAt', 'updatedAt'
+                       ]) &&
+                       (!('lastActiveAt' in incoming()) || isValidTimestamp(incoming().lastActiveAt)) &&
                        isValidTimestamp(incoming().createdAt) &&
                        isValidTimestamp(incoming().updatedAt) &&
                        isValidUserProfile(incoming(), userId);
-      allow update: if (isOwner(userId) || isAdmin()) &&
+      allow update: if (isAdmin() || (isOwner(userId) && (!('isSuspended' in existing()) || existing().isSuspended != true))) &&
                        isValidId(userId) &&
                        isValidUserProfile(incoming(), userId) &&
                        incoming().userId == existing().userId &&
                        incoming().createdAt == existing().createdAt &&
+                       (!('referralCode' in existing()) || existing().referralCode == '' || incoming().referralCode == existing().referralCode || isAdmin()) &&
+                       (!('referredByCode' in existing()) || existing().referredByCode == '' || incoming().referredByCode == existing().referredByCode || isAdmin()) &&
+                       (!('lastActiveAt' in incoming()) || isValidTimestamp(incoming().lastActiveAt)) &&
                        isValidTimestamp(incoming().updatedAt) &&
-                       incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'email', 'photoUrl', 'role', 'updatedAt']);
-      allow delete: if (isOwner(userId) || isAdmin()) && isValidId(userId);
+                       (!incoming().diff(existing()).affectedKeys().hasAny(['verified', 'verifiedAt', 'isSuspended', 'suspendedAt']) || isAdmin()) &&
+                       incoming().diff(existing()).affectedKeys().hasOnly([
+                         'displayName', 'email', 'photoUrl', 'role',
+                         'city', 'state', 'pinCode', 'appVersion', 'appVersionCode',
+                         'verified', 'verifiedAt', 'isSuspended', 'suspendedAt',
+                         'referralCode', 'referredByCode', 'referredByUserId',
+                         'lastActiveAt', 'updatedAt'
+                       ]);
+      allow delete: if (isAdmin() || (isOwner(userId) && (!('isSuspended' in existing()) || existing().isSuspended != true))) && isValidId(userId);
 
       // Saved Favorites
       match /favorites/{propertyId} {
-        allow list: if isOwner(userId) || isAdmin();
-        allow get: if (isOwner(userId) || isAdmin()) && isValidId(propertyId);
+        allow list: if isAdmin() || (isOwner(userId) && isNotSuspended());
+        allow get: if (isAdmin() || (isOwner(userId) && isNotSuspended())) && isValidId(propertyId);
         allow create: if isOwner(userId) &&
+                         isNotSuspended() &&
                          isValidId(propertyId) &&
                          incoming().userId == request.auth.uid &&
                          incoming().propertyId == propertyId &&
@@ -192,14 +372,15 @@ service cloud.firestore {
                          isValidTimestamp(incoming().createdAt) &&
                          exists(/databases/$(database)/documents/properties/$(propertyId));
         allow update: if false;
-        allow delete: if (isOwner(userId) || isAdmin()) && isValidId(propertyId);
+        allow delete: if (isAdmin() || (isOwner(userId) && isNotSuspended())) && isValidId(propertyId);
       }
 
-      // Single-property contact unlock receipts (immutable)
+      // Property contact unlock receipts (immutable, enforces monthly quota when active)
       match /unlocks/{propertyId} {
-        allow list: if isOwner(userId) || isAdmin();
-        allow get: if (isOwner(userId) || isAdmin()) && isValidId(propertyId);
+        allow list: if isAdmin() || (isOwner(userId) && isNotSuspended());
+        allow get: if (isAdmin() || (isOwner(userId) && isNotSuspended())) && isValidId(propertyId);
         allow create: if isOwner(userId) &&
+                         isNotSuspended() &&
                          isValidId(propertyId) &&
                          incoming().userId == request.auth.uid &&
                          incoming().propertyId == propertyId &&
@@ -207,29 +388,56 @@ service cloud.firestore {
                          incoming().keys().hasOnly(['userId', 'propertyId', 'amountPaid', 'paymentMethod', 'referenceCode', 'unlockedAt']) &&
                          isValidTimestamp(incoming().unlockedAt) &&
                          isValidUnlock(incoming()) &&
-                         exists(/databases/$(database)/documents/properties/$(propertyId));
+                         exists(/databases/$(database)/documents/properties/$(propertyId)) &&
+                         (
+                           isFreeHoldPeriod() ||
+                           hasRemainingContactQuota(request.auth.uid) ||
+                           incoming().amountPaid >= 499
+                         );
         allow update, delete: if false;
       }
 
-      // 7-Day Premium Pass state (owner + Admin grant/revoke)
+      // Immutable UPI Payment Receipts
+      match /payments/{paymentId} {
+        allow list: if isAdmin() || (isOwner(userId) && isNotSuspended());
+        allow get: if (isAdmin() || (isOwner(userId) && isNotSuspended())) && isValidId(paymentId);
+        allow create: if isOwner(userId) &&
+                         isNotSuspended() &&
+                         isValidId(paymentId) &&
+                         incoming().keys().hasAll(['userId', 'purpose', 'amountInr', 'upiId', 'referenceCode', 'createdAt']) &&
+                         incoming().keys().hasOnly(['userId', 'purpose', 'amountInr', 'upiId', 'referenceCode', 'createdAt']) &&
+                         isValidTimestamp(incoming().createdAt) &&
+                         isValidPaymentReceipt(incoming(), userId);
+        allow update, delete: if false;
+      }
+
+      // 1-Month Buyer Premium Pass & Listing Credits state (owner + Admin)
       match /private/{docId} {
-        allow get: if (isOwner(userId) || isAdmin()) && docId == 'membership';
+        allow get: if (isAdmin() || (isOwner(userId) && isNotSuspended())) && docId == 'membership';
         allow list: if isAdmin();
-        allow create: if (isOwner(userId) || isAdmin()) &&
+        allow create: if (isAdmin() || (isOwner(userId) && isNotSuspended())) &&
                          docId == 'membership' &&
                          incoming().userId == userId &&
                          incoming().keys().hasAll(['userId', 'planName', 'amountPaid', 'premiumActive', 'referenceCode', 'expiresAtMillis', 'activatedAt', 'updatedAt']) &&
-                         incoming().keys().hasOnly(['userId', 'planName', 'amountPaid', 'premiumActive', 'referenceCode', 'expiresAtMillis', 'activatedAt', 'updatedAt']) &&
+                         incoming().keys().hasOnly([
+                           'userId', 'planName', 'amountPaid', 'premiumActive', 'referenceCode', 'expiresAtMillis',
+                           'contactQuotaLimit', 'contactsUsed', 'saleListingCredits', 'rentListingCredits', 'cycleStartedAtMillis',
+                           'activatedAt', 'updatedAt'
+                         ]) &&
                          isValidTimestamp(incoming().activatedAt) &&
                          isValidTimestamp(incoming().updatedAt) &&
                          isValidMembership(incoming(), userId);
-        allow update: if (isOwner(userId) || isAdmin()) &&
+        allow update: if (isAdmin() || (isOwner(userId) && isNotSuspended())) &&
                          docId == 'membership' &&
                          isValidMembership(incoming(), userId) &&
                          incoming().userId == existing().userId &&
                          incoming().activatedAt == existing().activatedAt &&
                          isValidTimestamp(incoming().updatedAt) &&
-                         incoming().diff(existing()).affectedKeys().hasOnly(['planName', 'amountPaid', 'premiumActive', 'referenceCode', 'expiresAtMillis', 'updatedAt']);
+                         incoming().diff(existing()).affectedKeys().hasOnly([
+                           'planName', 'amountPaid', 'premiumActive', 'referenceCode', 'expiresAtMillis',
+                           'contactQuotaLimit', 'contactsUsed', 'saleListingCredits', 'rentListingCredits', 'cycleStartedAtMillis',
+                           'updatedAt'
+                         ]);
         allow delete: if isAdmin() && docId == 'membership';
       }
     }
@@ -237,11 +445,14 @@ service cloud.firestore {
     // --- 2. Property Marketplace Listings (Public fields only, NO PII) ---
     match /properties/{propertyId} {
       allow get: if isSignedIn() &&
+                    isNotSuspended() &&
                     isValidId(propertyId) &&
                     (isAdmin() || existing().status == 'ACTIVE' || existing().ownerId == request.auth.uid);
       allow list: if isSignedIn() &&
+                     isNotSuspended() &&
                      (isAdmin() || existing().status == 'ACTIVE' || existing().ownerId == request.auth.uid);
       allow create: if isSignedIn() &&
+                       isNotSuspended() &&
                        isValidId(propertyId) &&
                        (incoming().ownerId == request.auth.uid || isAdmin()) &&
                        incoming().keys().hasAll([
@@ -251,6 +462,7 @@ service cloud.firestore {
                        ]) &&
                        incoming().keys().hasOnly([
                          'ownerId', 'ownerName', 'title', 'description', 'price', 'location',
+                         'pinCode', 'city', 'state',
                          'listingType', 'propertyCategory', 'bedrooms', 'areaSqFt', 'latitude', 'longitude',
                          'floor', 'depositAmount', 'monthlyRent', 'buildingAge', 'hasLift',
                          'photoKeys', 'hasVideo', 'videoLabel', 'totalMediaBytes', 'verifiedListing',
@@ -259,8 +471,13 @@ service cloud.firestore {
                        isValidTimestamp(incoming().createdAt) &&
                        isValidTimestamp(incoming().updatedAt) &&
                        isValidProperty(incoming()) &&
-                       (isAdmin() || request.time < timestamp.date(2027, 1, 1) || hasActivePremium(request.auth.uid));
+                       (
+                         isAdmin() ||
+                         isFreeHoldPeriod() ||
+                         hasListingCreditForType(request.auth.uid, incoming().listingType)
+                       );
       allow update: if isSignedIn() &&
+                       isNotSuspended() &&
                        isValidId(propertyId) &&
                        isValidProperty(incoming()) &&
                        (existing().ownerId == request.auth.uid || isAdmin()) &&
@@ -269,29 +486,56 @@ service cloud.firestore {
                        incoming().createdAt == existing().createdAt &&
                        isValidTimestamp(incoming().updatedAt) &&
                        incoming().diff(existing()).affectedKeys().hasOnly([
-                         'ownerName', 'title', 'description', 'price', 'location', 'listingType',
-                         'propertyCategory', 'bedrooms', 'areaSqFt', 'latitude', 'longitude',
+                         'ownerName', 'title', 'description', 'price', 'location', 'pinCode', 'city', 'state',
+                         'listingType', 'propertyCategory', 'bedrooms', 'areaSqFt', 'latitude', 'longitude',
                          'floor', 'depositAmount', 'monthlyRent', 'buildingAge', 'hasLift',
                          'photoKeys', 'hasVideo', 'videoLabel', 'totalMediaBytes', 'verifiedListing', 'status', 'updatedAt'
                        ]);
       allow delete: if isSignedIn() &&
+                       isNotSuspended() &&
                        isValidId(propertyId) &&
                        (existing().ownerId == request.auth.uid || isAdmin());
 
-      // PII-Isolated Private Contact Vault (Owner, Admin, receipt holder, active Premium Pass, or pre-2027 free window)
+      // Cloud-synced walkthrough video chunks readable by all signed-in users
+      match /media/{mediaId} {
+        allow get, list: if isSignedIn() && isNotSuspended() && isValidId(propertyId);
+        allow create: if isSignedIn() &&
+                         isNotSuspended() &&
+                         isValidId(propertyId) &&
+                         isValidId(mediaId) &&
+                         (incoming().ownerId == request.auth.uid || isAdmin()) &&
+                         incoming().keys().hasAll([
+                           'ownerId', 'propertyId', 'kind', 'chunkIndex', 'totalChunks', 'mimeType', 'data', 'createdAt'
+                         ]) &&
+                         incoming().keys().hasOnly([
+                           'ownerId', 'propertyId', 'kind', 'chunkIndex', 'totalChunks', 'mimeType', 'data', 'createdAt'
+                         ]) &&
+                         isValidTimestamp(incoming().createdAt) &&
+                         isValidPropertyMediaChunk(incoming(), propertyId) &&
+                         (isAdmin() || get(/databases/$(database)/documents/properties/$(propertyId)).data.ownerId == request.auth.uid);
+        allow update: if false;
+        allow delete: if isSignedIn() &&
+                         isNotSuspended() &&
+                         isValidId(propertyId) &&
+                         isValidId(mediaId) &&
+                         (existing().ownerId == request.auth.uid || isAdmin());
+      }
+
+      // PII-Isolated Private Contact Vault (Owner, Admin, Hold Period, or verified Unlock Receipt)
       match /private/{docId} {
         allow get: if isSignedIn() &&
+                      isNotSuspended() &&
                       isValidId(propertyId) &&
                       docId == 'contact' &&
                       (
                         isAdmin() ||
-                        request.time < timestamp.date(2027, 1, 1) ||
+                        isFreeHoldPeriod() ||
                         existing().ownerId == request.auth.uid ||
-                        exists(/databases/$(database)/documents/users/$(request.auth.uid)/unlocks/$(propertyId)) ||
-                        hasActivePremium(request.auth.uid)
+                        exists(/databases/$(database)/documents/users/$(request.auth.uid)/unlocks/$(propertyId))
                       );
         allow list: if isAdmin();
         allow create: if isSignedIn() &&
+                         isNotSuspended() &&
                          isValidId(propertyId) &&
                          docId == 'contact' &&
                          (incoming().ownerId == request.auth.uid || isAdmin()) &&
@@ -302,6 +546,7 @@ service cloud.firestore {
                          isValidPropertyContact(incoming()) &&
                          (isAdmin() || get(/databases/$(database)/documents/properties/$(propertyId)).data.ownerId == request.auth.uid);
         allow update: if isSignedIn() &&
+                         isNotSuspended() &&
                          isValidId(propertyId) &&
                          docId == 'contact' &&
                          isValidPropertyContact(incoming()) &&
@@ -311,6 +556,7 @@ service cloud.firestore {
                          isValidTimestamp(incoming().updatedAt) &&
                          incoming().diff(existing()).affectedKeys().hasOnly(['contactPhone', 'contactEmail', 'whatsappEnabled', 'updatedAt']);
         allow delete: if isSignedIn() &&
+                         isNotSuspended() &&
                          isValidId(propertyId) &&
                          docId == 'contact' &&
                          (existing().ownerId == request.auth.uid || isAdmin());
@@ -320,11 +566,14 @@ service cloud.firestore {
     // --- 3. Real-Time Buyer-Owner Negotiation Chats ---
     match /chats/{chatId} {
       allow get: if isSignedIn() &&
+                    isNotSuspended() &&
                     isValidId(chatId) &&
                     (isAdmin() || request.auth.uid in existing().participantUids);
       allow list: if isSignedIn() &&
+                     isNotSuspended() &&
                      (isAdmin() || request.auth.uid in existing().participantUids);
       allow create: if isSignedIn() &&
+                       isNotSuspended() &&
                        isValidId(chatId) &&
                        incoming().buyerId == request.auth.uid &&
                        incoming().keys().hasAll([
@@ -342,6 +591,7 @@ service cloud.firestore {
                        isValidChat(incoming()) &&
                        exists(/databases/$(database)/documents/properties/$(incoming().propertyId));
       allow update: if isSignedIn() &&
+                       isNotSuspended() &&
                        isValidId(chatId) &&
                        isValidChat(incoming()) &&
                        request.auth.uid in existing().participantUids &&
@@ -356,13 +606,16 @@ service cloud.firestore {
 
       match /messages/{messageId} {
         allow get: if isSignedIn() &&
+                      isNotSuspended() &&
                       isValidId(chatId) &&
                       isValidId(messageId) &&
                       (isAdmin() || request.auth.uid in existing().participantUids);
         allow list: if isSignedIn() &&
+                       isNotSuspended() &&
                        isValidId(chatId) &&
                        (isAdmin() || request.auth.uid in existing().participantUids);
         allow create: if isSignedIn() &&
+                         isNotSuspended() &&
                          isValidId(chatId) &&
                          isValidId(messageId) &&
                          incoming().senderId == request.auth.uid &&

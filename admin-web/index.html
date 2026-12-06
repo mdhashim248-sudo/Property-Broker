@@ -16,7 +16,7 @@
     <div class="login-card">
       <div class="login-brand">PB</div>
       <h1>Property Broker Admin</h1>
-      <p>Live management console for your Android app — Properties, Contact Vaults, Users, 7-Day Premium Passes, Chats &amp; App Settings.</p>
+      <p>Live management console for your Android app — Properties, Contact Vaults, Users, Referrals, 1-Month Buyer Passes &amp; Listing Credits.</p>
       <div class="login-meta">
         <div><strong>Project:</strong> gen-lang-client-0124044841</div>
         <div><strong>Authorized Admin:</strong> md.hashim248@gmail.com</div>
@@ -33,7 +33,11 @@
       </button>
       <div id="login-error" class="login-error hidden"></div>
       <div class="rera-disclaimer-login">
-        <strong>RERA &amp; Platform Disclaimer:</strong> Property Broker operates solely as an online intermediary and technology listing platform connecting property owners, real estate agents, and prospective buyers/tenants. We do not act as a real estate broker, developer, or agent, nor do we verify, endorse, or guarantee the accuracy, legality, or RERA registration status of any property listed on this platform. Prospective buyers and tenants are strongly advised to independently verify all property titles, approvals, and RERA registration details directly on the official state RERA portal (such as <a href="https://maharera.maharashtra.gov.in" target="_blank" rel="noopener">maharera.maharashtra.gov.in</a>) before making any financial commitment or transaction.
+        <strong>RERA &amp; Platform Disclaimer:</strong> Property Broker operates solely as an online intermediary and technology listing platform connecting property owners, real estate agents, and prospective buyers/tenants. We do not act as a real estate broker, developer, or agent, nor do we verify, endorse, or guarantee the accuracy, legality, or RERA registration status of any property listed on this platform. Prospective buyers and tenants are strongly advised to independently verify all property titles, approvals, and RERA registration details directly on the official state RERA portal (such as <a href="https://maharera.maharashtra.gov.in" target="_blank" rel="noopener noreferrer">maharera.maharashtra.gov.in</a>) before making any financial commitment or transaction.
+      </div>
+      <div class="copyright-login">
+        © 2026 Property Broker. All rights reserved. •
+        <a href="https://mdhashim248-sudo.github.io/Property-Broker-Privacy/" target="_blank" rel="noopener noreferrer">Privacy Policy</a>
       </div>
     </div>
   </section>
@@ -47,7 +51,7 @@
         <div class="brand-badge">PB</div>
         <div class="brand-text">
           <strong>Property Broker</strong>
-          <span>Admin Console • v4.0</span>
+          <span>Admin Console • v6.0</span>
         </div>
       </div>
 
@@ -69,8 +73,12 @@
           <span class="nav-item-left">👥 Users &amp; Roles</span>
           <span class="nav-pill" id="nav-count-users">0</span>
         </button>
+        <button class="nav-item" data-view="referrals" type="button">
+          <span class="nav-item-left">🎁 App Referrals</span>
+          <span class="nav-pill" id="nav-count-referrals">0</span>
+        </button>
         <button class="nav-item" data-view="premium" type="button">
-          <span class="nav-item-left">⭐ 7-Day Passes</span>
+          <span class="nav-item-left">⭐ Passes &amp; Credits</span>
           <span class="nav-pill" id="nav-count-premium">0</span>
         </button>
         <button class="nav-item" data-view="chats" type="button">
@@ -91,6 +99,13 @@
           </div>
         </div>
         <button id="btn-signout" class="btn btn-secondary btn-full btn-sm" type="button">Sign Out</button>
+        <a
+          href="https://mdhashim248-sudo.github.io/Property-Broker-Privacy/"
+          target="_blank"
+          rel="noopener noreferrer"
+          class="cell-sub"
+          style="display:block;text-align:center;margin-top:8px;text-decoration:underline;"
+        >Privacy Policy ↗</a>
       </div>
     </aside>
 
@@ -105,6 +120,38 @@
         </div>
         <div class="topbar-actions">
           <span class="live-pill"><span class="live-dot"></span> Live Firebase</span>
+          <div class="notif-menu-wrap" id="notif-menu-wrap">
+            <button
+              id="btn-notifications"
+              class="btn btn-secondary btn-icon notif-bell-btn"
+              type="button"
+              title="Notifications &amp; Unread Activity"
+              aria-label="Notifications"
+              aria-haspopup="true"
+              aria-expanded="false"
+            >
+              <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M18 8a6 6 0 0 0-12 0c0 7-3 9-3 9h18s-3-2-3-9"/>
+                <path d="M13.73 21a2 2 0 0 1-3.46 0"/>
+              </svg>
+              <span id="notif-badge" class="notif-badge hidden" aria-live="polite">0</span>
+            </button>
+            <div id="notif-popover" class="notif-popover hidden" role="dialog" aria-label="Recent Activity Notifications">
+              <div class="notif-popover-head">
+                <div class="notif-popover-title">
+                  <strong>Activity Alerts</strong>
+                  <span id="notif-unread-pill" class="badge badge-neutral">0 unread</span>
+                </div>
+                <button id="btn-notif-mark-read" class="btn btn-secondary btn-sm" type="button">Mark all read</button>
+              </div>
+              <div id="notif-list" class="notif-list">
+                <div class="notif-empty">No recent activity yet.</div>
+              </div>
+              <div class="notif-popover-foot">
+                <button id="btn-notif-view-audit" class="notif-foot-link" type="button">View Full Audit Log →</button>
+              </div>
+            </div>
+          </div>
           <button id="btn-theme-toggle" class="btn btn-secondary btn-icon" type="button" title="Toggle Dark/Light Theme" aria-label="Toggle theme">🌙</button>
           <button id="btn-quick-add" class="btn btn-primary" type="button">+ Add Property</button>
         </div>
@@ -115,13 +162,13 @@
         <section id="view-overview" class="view-section">
           <div class="countdown-banner">
             <div>
-              <h3>🚀 Scheduled Premium Launch: 1 January 2027</h3>
-              <p id="countdown-desc">Currently in <strong>100% Free Launch Window</strong> until 31 Dec 2026. On 1 Jan 2027, Add Property &amp; Contact Vault access automatically activate the 7-Day Premium Pass (₹999).</p>
+              <h3 id="countdown-title">🆓 100% Free Platform Active</h3>
+              <p id="countdown-desc">Scheduled Premium plans and listing fees have been removed. All Sale, Rent, and Heavy Deposit listings, maps, and owner contacts are <strong>100% Free</strong> for all users.</p>
             </div>
-            <div class="countdown-chips" id="countdown-chips">
-              <div class="countdown-box"><strong id="cd-days">--</strong><span>Days</span></div>
-              <div class="countdown-box"><strong id="cd-hours">--</strong><span>Hours</span></div>
-              <div class="countdown-box"><strong id="cd-mins">--</strong><span>Mins</span></div>
+            <div class="countdown-chips hidden" id="countdown-chips">
+              <div class="countdown-box"><strong id="cd-days">0</strong><span>Days</span></div>
+              <div class="countdown-box"><strong id="cd-hours">00</strong><span>Hours</span></div>
+              <div class="countdown-box"><strong id="cd-mins">00</strong><span>Mins</span></div>
             </div>
           </div>
 
@@ -129,7 +176,7 @@
             <div class="kpi-card">
               <div class="kpi-head"><span>Total Properties</span><span>🏠</span></div>
               <div class="kpi-value" id="kpi-total-props">0</div>
-              <div class="kpi-sub" id="kpi-active-props">0 Active • 0 Closed</div>
+              <div class="kpi-sub" id="kpi-active-props">0 Active • 0 Sold/Rented</div>
             </div>
             <div class="kpi-card">
               <div class="kpi-head"><span>Sale / Rent / Deposit</span><span>🏷️</span></div>
@@ -142,9 +189,14 @@
               <div class="kpi-sub" id="kpi-role-split">Buyers, Owners &amp; Renters</div>
             </div>
             <div class="kpi-card">
-              <div class="kpi-head"><span>Active 7-Day Passes</span><span>⭐</span></div>
+              <div class="kpi-head"><span>Referral App Installs</span><span>🎁</span></div>
+              <div class="kpi-value" id="kpi-total-referrals">0</div>
+              <div class="kpi-sub" id="kpi-referral-codes">0 unique referral codes</div>
+            </div>
+            <div class="kpi-card">
+              <div class="kpi-head"><span>Active 1-Month Passes</span><span>⭐</span></div>
               <div class="kpi-value" id="kpi-active-passes">0</div>
-              <div class="kpi-sub">Synced from private/membership</div>
+              <div class="kpi-sub">₹999 Buyer Pass (10 contacts + Map)</div>
             </div>
             <div class="kpi-card">
               <div class="kpi-head"><span>Buyer-Owner Chats</span><span>💬</span></div>
@@ -203,9 +255,12 @@
                 <option value="COMMERCIAL">Commercial</option>
                 <option value="PLOT">Plot / Land</option>
               </select>
-              <select id="prop-filter-status" class="select" style="width:auto;min-width:130px;">
+              <select id="prop-filter-status" class="select" style="width:auto;min-width:150px;">
                 <option value="ALL">All Status</option>
                 <option value="ACTIVE">Active</option>
+                <option value="SOLD">Sold</option>
+                <option value="RENTED">Rented</option>
+                <option value="LEASED">Heavy Deposit Done</option>
                 <option value="CLOSED">Closed</option>
               </select>
               <label id="prop-live-sync-wrap" class="live-sync-toggle" for="prop-live-sync" title="Automatically poll Firestore every 30 seconds for updated property listings">
@@ -287,21 +342,127 @@
           </div>
         </section>
 
-        <!-- ========== VIEW 4: USERS & ROLES ========== -->
+        <!-- ========== VIEW 4: USERS & ROLES (ADMIN ONLY REGIONAL & VERSION INSIGHTS) ========== -->
         <section id="view-users" class="view-section hidden">
+          <div class="kpi-grid" aria-label="Admin-Only User Geography &amp; Version Summary">
+            <div class="kpi-card">
+              <div class="kpi-head"><span>Total Registered Users</span><span>👥</span></div>
+              <div class="kpi-value" id="users-kpi-total">0</div>
+              <div class="kpi-sub" id="users-kpi-located">0 with City &amp; State synced</div>
+            </div>
+            <div class="kpi-card">
+              <div class="kpi-head"><span>States Covered</span><span>🗺️</span></div>
+              <div class="kpi-value" id="users-kpi-states">0</div>
+              <div class="kpi-sub" id="users-kpi-top-state">Top State: —</div>
+            </div>
+            <div class="kpi-card">
+              <div class="kpi-head"><span>Cities Covered</span><span>🏙️</span></div>
+              <div class="kpi-value" id="users-kpi-cities">0</div>
+              <div class="kpi-sub" id="users-kpi-top-city">Top City: —</div>
+            </div>
+            <div class="kpi-card">
+              <div class="kpi-head"><span>App Versions Active</span><span>📱</span></div>
+              <div class="kpi-value" id="users-kpi-versions">0</div>
+              <div class="kpi-sub" id="users-kpi-latest-version">Latest version adoption</div>
+            </div>
+          </div>
+
+          <div class="panel-grid" style="margin-bottom:20px;">
+            <div class="card">
+              <div class="card-header">
+                <div>
+                  <h3>State-Wise Users Total <span class="badge badge-admin-only">Admin Only</span></h3>
+                  <p class="cell-sub" style="margin:4px 0 0;">Total registered app users grouped by State. Click any state to filter the users list below.</p>
+                </div>
+                <div class="action-row">
+                  <span class="badge badge-neutral" id="users-state-total-badge">0 States</span>
+                  <button id="btn-export-state-city-summary" class="btn btn-secondary btn-sm" type="button">⬇ Export CSV</button>
+                </div>
+              </div>
+              <div class="table-wrap regional-table-wrap">
+                <table>
+                  <thead>
+                    <tr>
+                      <th>State</th>
+                      <th>Total Users</th>
+                      <th>Share</th>
+                      <th>Top Cities</th>
+                      <th>Filter</th>
+                    </tr>
+                  </thead>
+                  <tbody id="users-by-state-tbody"></tbody>
+                  <tfoot id="users-by-state-tfoot"></tfoot>
+                </table>
+              </div>
+            </div>
+
+            <div class="card">
+              <div class="card-header">
+                <div>
+                  <h3>City-Wise Users Total <span class="badge badge-admin-only">Admin Only</span></h3>
+                  <p class="cell-sub" style="margin:4px 0 0;">Total registered app users grouped by City &amp; State. Click any city to view its users.</p>
+                </div>
+                <span class="badge badge-neutral" id="users-city-total-badge">0 Cities</span>
+              </div>
+              <div class="table-wrap regional-table-wrap">
+                <table>
+                  <thead>
+                    <tr>
+                      <th>City</th>
+                      <th>State</th>
+                      <th>Total Users</th>
+                      <th>Share</th>
+                      <th>Filter</th>
+                    </tr>
+                  </thead>
+                  <tbody id="users-by-city-tbody"></tbody>
+                  <tfoot id="users-by-city-tfoot"></tfoot>
+                </table>
+              </div>
+            </div>
+          </div>
+
           <div class="card">
             <div class="card-header">
-              <h3>Registered App Users</h3>
-              <button id="btn-export-users" class="btn btn-secondary btn-sm" type="button">⬇ Export Users CSV</button>
+              <div>
+                <h3>Registered App Users</h3>
+                <p class="cell-sub" style="margin:4px 0 0;">Individual user City, State, live Android App Version, role, referrals, and activity.</p>
+              </div>
+              <div class="action-row">
+                <button id="btn-user-clear-filters" class="btn btn-secondary btn-sm hidden" type="button">✕ Clear Filters</button>
+                <button id="btn-export-users" class="btn btn-secondary btn-sm" type="button" title="Export the currently filtered and sorted list of users to CSV" aria-label="Export currently filtered users to CSV">⬇ Export Filtered CSV</button>
+              </div>
             </div>
+
+            <div class="chip-group" id="users-version-chips" aria-label="Filter users by App Version"></div>
+
             <div class="toolbar">
-              <input id="user-search" class="input toolbar-search" type="search" placeholder="Search by name, email, or UID..." />
-              <select id="user-filter-role" class="select" style="width:auto;min-width:150px;">
+              <input id="user-search" class="input toolbar-search" type="search" placeholder="Search by name, email, city, state, app version, referral code, or UID..." />
+              <select id="user-filter-state" class="select" style="width:auto;min-width:155px;">
+                <option value="ALL">All States</option>
+              </select>
+              <select id="user-filter-city" class="select" style="width:auto;min-width:155px;">
+                <option value="ALL">All Cities</option>
+              </select>
+              <select id="user-filter-version" class="select" style="width:auto;min-width:145px;">
+                <option value="ALL">All Versions</option>
+              </select>
+              <select id="user-filter-role" class="select" style="width:auto;min-width:145px;">
                 <option value="ALL">All Roles</option>
                 <option value="BUYER">Buyer</option>
                 <option value="OWNER">Owner / Broker</option>
                 <option value="RENTER">Renter</option>
                 <option value="BOTH">Buyer &amp; Owner</option>
+              </select>
+              <select id="user-filter-verified" class="select" style="width:auto;min-width:155px;">
+                <option value="ALL">All Verification</option>
+                <option value="VERIFIED">Verified Only</option>
+                <option value="UNVERIFIED">Unverified</option>
+              </select>
+              <select id="user-filter-status" class="select" style="width:auto;min-width:155px;">
+                <option value="ALL">All Access Status</option>
+                <option value="ACTIVE">Active Only</option>
+                <option value="SUSPENDED">Suspended / Banned</option>
               </select>
             </div>
             <div class="table-wrap">
@@ -309,9 +470,34 @@
                 <thead>
                   <tr>
                     <th>User</th>
+                    <th>City &amp; State</th>
+                    <th>App Version</th>
                     <th>Role (Live Edit)</th>
+                    <th>
+                      <span class="th-tooltip-trigger" tabindex="0" data-tooltip-title="Identity Verification" data-tooltip="Manually toggle to mark an owner, broker, or buyer as Verified. Status is saved directly to their Firestore /users document.">
+                        Verified <span class="th-info-dot" aria-hidden="true">i</span>
+                      </span>
+                    </th>
+                    <th>Referral Code</th>
                     <th>Listings</th>
                     <th>Joined</th>
+                    <th id="th-user-last-active" aria-sort="none">
+                      <div class="th-sort-wrap">
+                        <button
+                          id="btn-sort-last-active"
+                          class="th-sort-btn"
+                          type="button"
+                          title="Click to sort by Last Active (Most Active → Most Inactive → Default)"
+                          aria-label="Sort users by Last Active"
+                        >
+                          <span>Last Active</span>
+                          <span id="sort-last-active-icon" class="th-sort-icon" aria-hidden="true">⇅</span>
+                        </button>
+                        <span class="th-tooltip-trigger th-tooltip-icon-only" tabindex="0" data-tooltip-title="Last Active" data-tooltip="Human-readable timestamp of when this user last interacted with the app, combining Auth sign-in/session metadata with recent listing, chat, and pass activity. Click 'Last Active' to sort most active or inactive users.">
+                          <span class="th-info-dot" aria-hidden="true">i</span>
+                        </span>
+                      </div>
+                    </th>
                     <th>Actions</th>
                   </tr>
                 </thead>
@@ -321,13 +507,90 @@
           </div>
         </section>
 
-        <!-- ========== VIEW 5: 7-DAY PREMIUM PASSES ========== -->
+        <!-- ========== VIEW 4B: APP REFERRALS TRACKER ========== -->
+        <section id="view-referrals" class="view-section hidden">
+          <div class="kpi-grid">
+            <div class="kpi-card">
+              <div class="kpi-head"><span>Unique Referral Codes</span><span>🔑</span></div>
+              <div class="kpi-value" id="ref-kpi-codes">0</div>
+              <div class="kpi-sub">Active codes in /referral_codes</div>
+            </div>
+            <div class="kpi-card">
+              <div class="kpi-head"><span>Total Referred Installs</span><span>📲</span></div>
+              <div class="kpi-value" id="ref-kpi-installs">0</div>
+              <div class="kpi-sub">Users who installed via referral code</div>
+            </div>
+            <div class="kpi-card">
+              <div class="kpi-head"><span>Top Referral Code</span><span>🏆</span></div>
+              <div class="kpi-value" id="ref-kpi-top-code">—</div>
+              <div class="kpi-sub" id="ref-kpi-top-sub">0 installs so far</div>
+            </div>
+            <div class="kpi-card">
+              <div class="kpi-head"><span>Milestone Achievers</span><span>💰</span></div>
+              <div class="kpi-value" id="ref-kpi-milestones">0</div>
+              <div class="kpi-sub">100+ or 500+ referral reward slabs</div>
+            </div>
+          </div>
+
+          <div class="card" style="margin-bottom:20px;">
+            <div class="card-header">
+              <div>
+                <h3>Referral Code Leaderboard (Installs per Code)</h3>
+                <p class="cell-sub" style="margin:4px 0 0;">Live tracking of how many users installed the app using each user's unique referral code.</p>
+              </div>
+              <button id="btn-export-referrals" class="btn btn-secondary btn-sm" type="button">⬇ Export Referrals CSV</button>
+            </div>
+            <div class="toolbar">
+              <input id="referral-search" class="input toolbar-search" type="search" placeholder="Search by referral code, referrer name, or installed user email..." />
+            </div>
+            <div class="table-wrap">
+              <table>
+                <thead>
+                  <tr>
+                    <th>Rank</th>
+                    <th>Referral Code</th>
+                    <th>Code Owner</th>
+                    <th>Total App Installs</th>
+                    <th>Reward Slab Status</th>
+                    <th>Last Activity</th>
+                  </tr>
+                </thead>
+                <tbody id="referral-codes-tbody"></tbody>
+              </table>
+            </div>
+          </div>
+
+          <div class="card">
+            <div class="card-header">
+              <div>
+                <h3>Referred App Install Log</h3>
+                <p class="cell-sub" style="margin:4px 0 0;">Every verified app install attributed to a referral code (<code>/referrals</code>).</p>
+              </div>
+              <span class="badge badge-neutral" id="referral-installs-badge">0 Installs</span>
+            </div>
+            <div class="table-wrap">
+              <table>
+                <thead>
+                  <tr>
+                    <th>Installed User</th>
+                    <th>Used Referral Code</th>
+                    <th>Referred By</th>
+                    <th>Installed On</th>
+                  </tr>
+                </thead>
+                <tbody id="referral-installs-tbody"></tbody>
+              </table>
+            </div>
+          </div>
+        </section>
+
+        <!-- ========== VIEW 5: 1-MONTH BUYER PASSES & LISTING CREDITS ========== -->
         <section id="view-premium" class="view-section hidden">
           <div class="card">
             <div class="card-header">
               <div>
-                <h3>7-Day Premium Passes Manager</h3>
-                <p class="cell-sub" style="margin:4px 0 0;">Grant, extend, or revoke ₹999 7-Day Passes directly in each user's <code>private/membership</code> vault.</p>
+                <h3>1-Month Buyer Passes &amp; Owner Listing Credits</h3>
+                <p class="cell-sub" style="margin:4px 0 0;">Manage ₹999 1-Month Buyer Passes (10 contacts + Map), ₹499 Extra Contact top-ups, and ₹999 Sale / ₹499 Rent listing credits in <code>private/membership</code>.</p>
               </div>
               <button id="btn-refresh-passes" class="btn btn-secondary btn-sm" type="button">🔄 Refresh Pass Status</button>
             </div>
@@ -336,7 +599,8 @@
                 <thead>
                   <tr>
                     <th>User</th>
-                    <th>Plan &amp; Status</th>
+                    <th>Buyer Pass Status</th>
+                    <th>Contacts &amp; Credits</th>
                     <th>Expires On</th>
                     <th>Reference / Amount</th>
                     <th>Actions</th>
@@ -396,23 +660,23 @@
               <form id="settings-form" class="form-grid">
                 <div class="field">
                   <label for="cfg-latest-version">Latest App Version</label>
-                  <input id="cfg-latest-version" class="input" type="text" value="4.0" />
+                  <input id="cfg-latest-version" class="input" type="text" value="5.0" />
                 </div>
                 <div class="field">
                   <label for="cfg-min-version">Minimum Supported Version</label>
                   <input id="cfg-min-version" class="input" type="text" value="2.0" />
                 </div>
                 <div class="field">
-                  <label for="cfg-premium-price">7-Day Pass Price (INR)</label>
-                  <input id="cfg-premium-price" class="input" type="number" min="0" max="10000" value="999" />
+                  <label for="cfg-premium-price">Premium Pass Price (INR — Disabled)</label>
+                  <input id="cfg-premium-price" class="input" type="number" min="0" max="10000" value="0" />
                 </div>
                 <div class="field">
                   <label for="cfg-premium-days">Pass Validity (Days)</label>
-                  <input id="cfg-premium-days" class="input" type="number" min="1" max="365" value="7" />
+                  <input id="cfg-premium-days" class="input" type="number" min="1" max="365" value="30" />
                 </div>
                 <div class="field">
-                  <label for="cfg-launch-date">Premium Activation Date</label>
-                  <input id="cfg-launch-date" class="input" type="date" value="2027-01-01" />
+                  <label for="cfg-launch-date">Scheduled Premium Date (Removed)</label>
+                  <input id="cfg-launch-date" class="input" type="date" value="" />
                 </div>
                 <div class="field">
                   <label for="cfg-support-email">Support Email</label>
@@ -428,7 +692,7 @@
                 </div>
                 <div class="field form-full">
                   <label for="cfg-announcement">Broadcast Announcement Banner (Optional)</label>
-                  <textarea id="cfg-announcement" class="textarea" placeholder="e.g., Welcome to Property Broker v2.0! All listings &amp; owner contacts are 100% FREE until 31 Dec 2026."></textarea>
+                  <textarea id="cfg-announcement" class="textarea" placeholder="e.g., Welcome to Property Broker! All listings, maps &amp; owner contacts are 100% FREE."></textarea>
                 </div>
                 <div class="form-full">
                   <label class="checkbox-row">
@@ -467,9 +731,90 @@
               </div>
             </div>
           </div>
+
+          <div class="card system-info-card" aria-label="System Information">
+            <div class="card-header">
+              <div>
+                <h3>ℹ️ System Info</h3>
+                <p class="cell-sub" style="margin:3px 0 0;">Current build &amp; environment details for Property Broker</p>
+              </div>
+              <span class="badge badge-active">v6.0 • Build 6</span>
+            </div>
+            <div class="system-info-grid">
+              <div class="system-info-item">
+                <span class="system-info-label">Application Version</span>
+                <strong class="system-info-value" id="sys-app-version">6.0 (Build 6)</strong>
+              </div>
+              <div class="system-info-item">
+                <span class="system-info-label">Android Package ID</span>
+                <strong class="system-info-value"><code>com.aistudio.propertybroker.vrmtqp</code></strong>
+              </div>
+              <div class="system-info-item">
+                <span class="system-info-label">Android SDK Support</span>
+                <strong class="system-info-value">API 24 – 36</strong>
+              </div>
+              <div class="system-info-item">
+                <span class="system-info-label">Cloud Backend</span>
+                <strong class="system-info-value">Firebase Firestore • Live Sync</strong>
+              </div>
+            </div>
+          </div>
           </div>
 
           <div id="settings-panel-audit" class="settings-subpanel hidden">
+            <div class="audit-summary-section" aria-label="Audit Log 30-Day Summary Dashboard">
+              <div class="kpi-grid audit-kpi-grid">
+                <div class="kpi-card">
+                  <div class="kpi-head"><span>30-Day Actions</span><span>🛡️</span></div>
+                  <div class="kpi-value" id="au-kpi-total">0</div>
+                  <div class="kpi-sub" id="au-kpi-total-sub">Last 30 days activity</div>
+                </div>
+                <div class="kpi-card">
+                  <div class="kpi-head"><span>Edits &amp; Creates</span><span>✏️</span></div>
+                  <div class="kpi-value" id="au-kpi-edits">0</div>
+                  <div class="kpi-sub" id="au-kpi-top-sub">Property &amp; config updates</div>
+                </div>
+                <div class="kpi-card">
+                  <div class="kpi-head"><span>Status &amp; Access</span><span>🔄</span></div>
+                  <div class="kpi-value" id="au-kpi-status">0</div>
+                  <div class="kpi-sub">Status, verify, roles &amp; passes</div>
+                </div>
+                <div class="kpi-card">
+                  <div class="kpi-head"><span>Deletes &amp; Revokes</span><span>🗑️</span></div>
+                  <div class="kpi-value" id="au-kpi-removals">0</div>
+                  <div class="kpi-sub">Listings, users, chats &amp; passes</div>
+                </div>
+              </div>
+
+              <div class="panel-grid audit-charts-grid">
+                <div class="card">
+                  <div class="card-header">
+                    <div>
+                      <h3>Admin Action Frequency (Last 30 Days)</h3>
+                      <p class="cell-sub" style="margin:3px 0 0;">Edits vs. status changes, verifications, roles &amp; removals (click a bar to filter)</p>
+                    </div>
+                    <span class="badge badge-neutral">D3 Bar Chart</span>
+                  </div>
+                  <div id="chart-audit-actions" class="d3-chart-box audit-chart-box"></div>
+                </div>
+
+                <div class="card">
+                  <div class="card-header">
+                    <div>
+                      <h3>Daily Action Activity (30-Day Trend)</h3>
+                      <p class="cell-sub" style="margin:3px 0 0;">Stacked daily breakdown across admin categories</p>
+                    </div>
+                    <div class="d3-inline-legend">
+                      <span><i class="d3-dot" style="background:#2563eb"></i>Edits</span>
+                      <span><i class="d3-dot" style="background:#d97706"></i>Status</span>
+                      <span><i class="d3-dot" style="background:#dc2626"></i>Removals</span>
+                    </div>
+                  </div>
+                  <div id="chart-audit-daily" class="d3-chart-box audit-chart-box"></div>
+                </div>
+              </div>
+            </div>
+
             <div class="card">
               <div class="card-header">
                 <div>
@@ -619,7 +964,8 @@
 
         <footer class="rera-disclaimer-footer" role="contentinfo">
           <strong>⚖️ RERA &amp; Platform Disclaimer:</strong>
-          Property Broker operates solely as an online intermediary and technology listing platform connecting property owners, real estate agents, and prospective buyers/tenants. We do not act as a real estate broker, developer, or agent, nor do we verify, endorse, or guarantee the accuracy, legality, or RERA registration status of any property listed on this platform. Prospective buyers and tenants are strongly advised to independently verify all property titles, approvals, and RERA registration details directly on the official state RERA portal (such as <a href="https://maharera.maharashtra.gov.in" target="_blank" rel="noopener">maharera.maharashtra.gov.in</a>) before making any financial commitment or transaction.
+          Property Broker operates solely as an online intermediary and technology listing platform connecting property owners, real estate agents, and prospective buyers/tenants. We do not act as a real estate broker, developer, or agent, nor do we verify, endorse, or guarantee the accuracy, legality, or RERA registration status of any property listed on this platform. Prospective buyers and tenants are strongly advised to independently verify all property titles, approvals, and RERA registration details directly on the official state RERA portal (such as <a href="https://maharera.maharashtra.gov.in" target="_blank" rel="noopener noreferrer">maharera.maharashtra.gov.in</a>) before making any financial commitment or transaction.
+          <div class="copyright-footer">© 2026 Property Broker. All rights reserved.</div>
         </footer>
       </main>
     </div>
@@ -733,8 +1079,11 @@
           <div class="field">
             <label for="pf-status">Listing Status</label>
             <select id="pf-status" class="select">
-              <option value="ACTIVE">ACTIVE (Visible in App)</option>
-              <option value="CLOSED">CLOSED (Hidden from Public)</option>
+              <option value="ACTIVE">ACTIVE (Available)</option>
+              <option value="SOLD">SOLD (Deal Closed)</option>
+              <option value="RENTED">RENTED (Rented Out)</option>
+              <option value="LEASED">LEASED (Heavy Deposit Done)</option>
+              <option value="CLOSED">CLOSED (Hidden)</option>
             </select>
           </div>
           <div class="field">
@@ -789,11 +1138,11 @@
     </div>
   </div>
 
-  <!-- ==================== MODAL: MANAGE 7-DAY PREMIUM PASS ==================== -->
+  <!-- ==================== MODAL: MANAGE 1-MONTH BUYER PASS & CREDITS ==================== -->
   <div id="modal-pass" class="modal-backdrop hidden" role="dialog" aria-modal="true">
     <div class="modal modal-sm">
       <div class="modal-header">
-        <h3>⭐ Manage 7-Day Premium Pass</h3>
+        <h3>⭐ Manage 1-Month Pass &amp; Credits</h3>
         <button class="btn btn-ghost btn-icon js-close-modal" data-modal="modal-pass" type="button" aria-label="Close">✕</button>
       </div>
       <form id="pass-form" class="modal-body">
@@ -805,24 +1154,40 @@
         <div class="form-grid">
           <div class="field form-full">
             <label for="pass-plan">Plan Name</label>
-            <input id="pass-plan" class="input" type="text" required minlength="3" maxlength="80" value="7-Day Premium Pass" />
+            <input id="pass-plan" class="input" type="text" required minlength="3" maxlength="80" value="1-Month Buyer Pass (10 Contacts + Map)" />
           </div>
           <div class="field">
             <label for="pass-days">Duration (Days from now)</label>
-            <input id="pass-days" class="input" type="number" min="1" max="365" value="7" />
+            <input id="pass-days" class="input" type="number" min="1" max="365" value="30" />
           </div>
           <div class="field">
             <label for="pass-amount">Amount Paid (INR)</label>
-            <input id="pass-amount" class="input" type="number" min="0" max="10000" value="999" />
+            <input id="pass-amount" class="input" type="number" min="0" max="100000" value="999" />
+          </div>
+          <div class="field">
+            <label for="pass-quota">Monthly Contact Limit</label>
+            <input id="pass-quota" class="input" type="number" min="0" max="1000" value="10" />
+          </div>
+          <div class="field">
+            <label for="pass-used">Contacts Viewed</label>
+            <input id="pass-used" class="input" type="number" min="0" max="1000" value="0" />
+          </div>
+          <div class="field">
+            <label for="pass-sale-credits">Sale Credits (₹999 ea)</label>
+            <input id="pass-sale-credits" class="input" type="number" min="0" max="500" value="0" />
+          </div>
+          <div class="field">
+            <label for="pass-rent-credits">Rent/Deposit Credits (₹499 ea)</label>
+            <input id="pass-rent-credits" class="input" type="number" min="0" max="500" value="0" />
           </div>
           <div class="field form-full">
-            <label for="pass-ref">Payment / Admin Reference Code</label>
+            <label for="pass-ref">Payment / UPI Reference Code</label>
             <input id="pass-ref" class="input" type="text" required minlength="4" maxlength="64" />
           </div>
           <div class="form-full">
             <label class="checkbox-row">
               <input id="pass-active" type="checkbox" checked />
-              <span>Pass Active (Unlocks Contact Vault &amp; Add Property)</span>
+              <span>1-Month Buyer Pass Active (Unlocks Map + Owner Contacts Quota)</span>
             </label>
           </div>
         </div>
@@ -868,6 +1233,25 @@
     <div id="property-preview-body" class="preview-drawer-body"></div>
     <div id="property-preview-footer" class="preview-drawer-footer"></div>
   </aside>
+
+  <!-- ==================== MODAL: SHARE LISTING FALLBACK ==================== -->
+  <div id="modal-share-listing" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="share-modal-title">
+    <div class="modal modal-sm">
+      <div class="modal-header">
+        <h3 id="share-modal-title">📤 Share Listing</h3>
+        <button class="btn btn-ghost btn-icon js-close-modal" data-modal="modal-share-listing" type="button" aria-label="Close share dialog">✕</button>
+      </div>
+      <div class="modal-body">
+        <p class="cell-sub" style="margin:0 0 10px;">Send this property summary along with the Property Broker app link via WhatsApp, Email, or copy it to any platform.</p>
+        <textarea id="share-preview-text" class="textarea share-preview-box" rows="7" readonly></textarea>
+        <div class="share-fallback-actions">
+          <a id="share-btn-whatsapp" class="btn btn-emerald btn-sm" href="#" target="_blank" rel="noopener noreferrer">💬 WhatsApp</a>
+          <a id="share-btn-email" class="btn btn-primary btn-sm" href="#">✉️ Email</a>
+          <button id="share-btn-copy" class="btn btn-secondary btn-sm" type="button">📋 Copy Text &amp; Link</button>
+        </div>
+      </div>
+    </div>
+  </div>
 
   <div id="toast-stack" class="toast-stack" aria-live="polite"></div>
 

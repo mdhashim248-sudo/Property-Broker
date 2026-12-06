@@ -3,6 +3,9 @@
  */
 import {
   ADMIN_EMAIL,
+  BUYER_PASS_CONTACT_LIMIT,
+  LISTING_STATUSES,
+  PAYMENT_TEST_END_ISO,
   PREMIUM_ACTIVATION_ISO,
   PREMIUM_PASS_DAYS_DEFAULT,
   PREMIUM_PASS_PRICE_DEFAULT,
@@ -15,6 +18,8 @@ import {
   formatTimestamp,
   getCategoryLabel,
   getListingTypeLabel,
+  getStatusBadgeClass,
+  getStatusLabel,
   resolveIndianCoordinates
 } from "./firebase-config.js";
 import {
@@ -41,21 +46,28 @@ import {
   subscribeChatMessages,
   subscribeChats,
   subscribeProperties,
+  subscribeReferralCodes,
+  subscribeReferrals,
   subscribeUsers,
   togglePropertyStatus,
   togglePropertyVerified,
-  updateUserRole
+  updatePropertyStatus,
+  updateUserRole,
+  updateUserSuspended,
+  updateUserVerified
 } from "./admin-service.js";
 import { PropertyMapManager } from "./map-manager.js";
 import { AnalyticsManager } from "./analytics-manager.js";
+import { AuditAnalyticsManager } from "./audit-analytics.js";
 
 const VIEW_META = {
   overview: ["Overview Dashboard", "Real-time sync with your Property Broker Android app"],
   analytics: ["User Growth & DAU Analytics", "Interactive D3.js trends powered by live Firestore activity"],
-  properties: ["Properties Management", "Add, edit, verify, reveal owner contacts, or close listings"],
+  properties: ["Properties Management", "Add, edit, verify, mark Sold/Rented/Leased, or reveal owner contacts"],
   map: ["Interactive Property Map", "Free OpenStreetMap view of all active & closed listings"],
-  users: ["Users & Roles", "Manage registered buyers, owners, renters & accounts"],
-  premium: ["7-Day Premium Passes", "Grant, extend, or revoke ₹999 7-Day Passes live"],
+  users: ["Users & Roles", "Manage registered buyers, owners, renters & referral codes"],
+  referrals: ["App Referrals Tracker", "Track unique referral codes, verified app installs & reward milestones"],
+  premium: ["1-Month Buyer Passes & Credits", "Manage ₹999 Buyer Passes (10 contacts + Map), ₹499 top-ups & listing credits"],
   chats: ["Chats & Inquiries Monitor", "Inspect buyer-owner negotiations & remove spam"],
   settings: ["Settings, Hosting & Audit Log", "Manage /app_config/settings, free hosting & admin audit trail"]
 };
@@ -67,6 +79,8 @@ const AUDIT_ACTION_META = {
   PROPERTY_VERIFY: { label: "Verification Updated", badge: "badge-verified" },
   PROPERTY_DELETE: { label: "Property Deleted", badge: "badge-closed" },
   USER_ROLE: { label: "Role Changed", badge: "badge-sale" },
+  USER_VERIFY: { label: "User Verified", badge: "badge-verified" },
+  USER_SUSPEND: { label: "User Suspended", badge: "badge-closed" },
   USER_DELETE: { label: "User Removed", badge: "badge-closed" },
   PASS_GRANT: { label: "7-Day Pass Saved", badge: "badge-active" },
   PASS_REVOKE: { label: "Pass Revoked", badge: "badge-closed" },
@@ -79,6 +93,9 @@ const LIVE_SYNC_STORAGE_KEY = "pb_admin_prop_live_sync";
 const AUDIT_RETENTION_DAYS = 30;
 const AUDIT_AUTOCLEAN_STORAGE_KEY = "pb_admin_audit_autoclean_30d";
 const AUDIT_AUTOCLEAN_INTERVAL_MS = 6 * 60 * 60 * 1000;
+const NOTIF_LAST_READ_STORAGE_KEY = "pb_admin_notif_last_read_ms";
+const DEFAULT_APP_PLAY_STORE_URL =
+  "https://play.google.com/store/apps/details?id=com.aistudio.propertybroker.vrmtqp";
 
 const state = {
   adminUser: null,
@@ -87,6 +104,8 @@ const state = {
   properties: [],
   users: [],
   chats: [],
+  referralCodes: [],
+  referrals: [],
   auditLogs: [],
   memberships: new Map(),
   priceBand: "ALL",
@@ -107,7 +126,10 @@ const state = {
   previewPropertyId: null,
   previewImageIndex: 0,
   previewContactReqId: 0,
-  previewContactData: undefined
+  previewContactData: undefined,
+  notifOpen: false,
+  notifLastReadMs: 0,
+  userLastActiveSort: "none"
 };
 
 const $ = (id) => document.getElementById(id);
@@ -117,6 +139,14 @@ const mapManager = new PropertyMapManager("property-map", {
   onViewContact: (prop) => openContactVault(prop)
 });
 const analyticsManager = new AnalyticsManager();
+const auditAnalyticsManager = new AuditAnalyticsManager({
+  onSelectEntityFilter: (entity) => {
+    const select = $("audit-filter-entity");
+    if (!select) return;
+    select.value = select.value === entity ? "ALL" : entity;
+    renderAuditLogTable();
+  }
+});
 
 function renderAnalyticsIfVisible() {
   if (state.activeView === "analytics") {
@@ -125,6 +155,12 @@ function renderAnalyticsIfVisible() {
       properties: state.properties,
       chats: state.chats
     });
+  }
+}
+
+function renderAuditSummaryIfVisible() {
+  if (state.activeView === "settings" && state.settingsTab === "audit") {
+    auditAnalyticsManager.render(state.auditLogs);
   }
 }
 
@@ -196,27 +232,56 @@ function toggleTheme() {
   localStorage.setItem("pb_admin_theme", next);
   $("btn-theme-toggle").textContent = next === "dark" ? "☀️" : "🌙";
   renderAnalyticsIfVisible();
+  renderAuditSummaryIfVisible();
 }
 
-// ---------------- 1 Jan 2027 Countdown ----------------
+// ---------------- 3-Phase Payment Schedule Countdown ----------------
 
 function updateCountdown() {
-  const target = new Date(PREMIUM_ACTIVATION_ISO).getTime();
-  const diff = target - Date.now();
-  if (diff <= 0) {
-    $("cd-days").textContent = "0";
-    $("cd-hours").textContent = "0";
-    $("cd-mins").textContent = "0";
-    $("countdown-desc").innerHTML =
-      "<strong>Premium Paywall is LIVE!</strong> Add Property &amp; Contact Vault require an active 7-Day Premium Pass (₹999).";
+  const titleEl = $("countdown-title");
+  const descEl = $("countdown-desc");
+  const chipsEl = $("countdown-chips");
+
+  if (!PREMIUM_ACTIVATION_ISO) {
+    chipsEl?.classList.add("hidden");
+    if (titleEl) titleEl.textContent = "🆓 100% Free Platform Active — Premium Plan Removed";
+    if (descEl) {
+      descEl.innerHTML =
+        "The scheduled Premium plan has been removed. All Sale, Rent, and Heavy Deposit listings, maps, and owner contacts are <strong>100% Free</strong> for all users.";
+    }
     return;
   }
-  const days = Math.floor(diff / (1000 * 60 * 60 * 24));
-  const hours = Math.floor((diff / (1000 * 60 * 60)) % 24);
-  const mins = Math.floor((diff / (1000 * 60)) % 60);
-  $("cd-days").textContent = String(days);
-  $("cd-hours").textContent = String(hours).padStart(2, "0");
-  $("cd-mins").textContent = String(mins).padStart(2, "0");
+
+  chipsEl?.classList.remove("hidden");
+  const now = Date.now();
+  const testEnd = PAYMENT_TEST_END_ISO ? new Date(PAYMENT_TEST_END_ISO).getTime() : 0;
+  const permStart = new Date(PREMIUM_ACTIVATION_ISO).getTime();
+
+  if (testEnd && now < testEnd) {
+    const diff = testEnd - now;
+    const days = Math.floor(diff / (1000 * 60 * 60 * 24));
+    const hours = Math.floor((diff / (1000 * 60 * 60)) % 24);
+    const mins = Math.floor((diff / (1000 * 60)) % 60);
+    $("cd-days").textContent = String(days);
+    $("cd-hours").textContent = String(hours).padStart(2, "0");
+    $("cd-mins").textContent = String(mins).padStart(2, "0");
+    return;
+  }
+
+  if (now < permStart) {
+    const diff = permStart - now;
+    const days = Math.floor(diff / (1000 * 60 * 60 * 24));
+    const hours = Math.floor((diff / (1000 * 60 * 60)) % 24);
+    const mins = Math.floor((diff / (1000 * 60)) % 60);
+    $("cd-days").textContent = String(days);
+    $("cd-hours").textContent = String(hours).padStart(2, "0");
+    $("cd-mins").textContent = String(mins).padStart(2, "0");
+    return;
+  }
+
+  $("cd-days").textContent = "0";
+  $("cd-hours").textContent = "0";
+  $("cd-mins").textContent = "0";
 }
 
 // ---------------- Navigation & Modals ----------------
@@ -249,8 +314,14 @@ function switchView(viewName) {
   if (viewName !== "properties" && state.previewPropertyId) {
     closePropertyPreview();
   }
+  if (viewName === "referrals") {
+    renderReferralsView();
+  }
   if (viewName === "premium") {
     refreshMemberships();
+  }
+  if (viewName === "settings" && state.settingsTab === "audit") {
+    renderAuditSummaryIfVisible();
   }
 }
 
@@ -302,6 +373,7 @@ function applyPropertiesUpdate(items) {
     }
   }
   renderAnalyticsIfVisible();
+  renderNotifications();
 }
 
 function updateLiveSyncUi() {
@@ -433,6 +505,7 @@ function startLiveSubscriptions() {
         renderUsersTable();
         refreshMemberships();
         renderAnalyticsIfVisible();
+        renderNotifications();
       },
       (err) => showToast(`Users sync error: ${err.message}`, "error")
     )
@@ -445,9 +518,38 @@ function startLiveSubscriptions() {
         $("nav-count-chats").textContent = String(items.length);
         renderOverview();
         renderChatsTable();
+        renderUsersTable();
         renderAnalyticsIfVisible();
+        renderNotifications();
       },
       (err) => showToast(`Chats sync error: ${err.message}`, "error")
+    )
+  );
+
+  state.unsubscribers.push(
+    subscribeReferralCodes(
+      (items) => {
+        state.referralCodes = items;
+        renderOverview();
+        renderUsersTable();
+        renderReferralsView();
+      },
+      (err) => showToast(`Referral codes sync error: ${err.message}`, "error")
+    )
+  );
+
+  state.unsubscribers.push(
+    subscribeReferrals(
+      (items) => {
+        state.referrals = items;
+        const badge = $("nav-count-referrals");
+        if (badge) badge.textContent = String(items.length);
+        renderOverview();
+        renderUsersTable();
+        renderReferralsView();
+        renderNotifications();
+      },
+      (err) => showToast(`Referrals sync error: ${err.message}`, "error")
     )
   );
 
@@ -486,6 +588,8 @@ function startLiveSubscriptions() {
         if (badge) badge.textContent = String(items.length);
         renderAuditLogTable();
         updateAuditAutoCleanUi();
+        renderAuditSummaryIfVisible();
+        renderNotifications();
 
         if (
           state.auditAutoCleanEnabled &&
@@ -637,6 +741,7 @@ function switchSettingsTab(tabName) {
   if (tabName === "audit") {
     renderAuditLogTable();
     updateAuditAutoCleanUi();
+    renderAuditSummaryIfVisible();
   }
 }
 
@@ -699,6 +804,7 @@ async function refreshMemberships() {
   ).length;
   $("nav-count-premium").textContent = String(activeCount);
   renderOverview();
+  renderUsersTable();
   renderPremiumTable();
 }
 
@@ -706,8 +812,9 @@ async function refreshMemberships() {
 
 function renderOverview() {
   const props = state.properties;
-  const activeProps = props.filter((p) => p.status !== "CLOSED").length;
-  const closedProps = props.length - activeProps;
+  const activeProps = props.filter((p) => !p.status || p.status === "ACTIVE").length;
+  const soldRentedProps = props.filter((p) => ["SOLD", "RENTED", "LEASED"].includes(p.status)).length;
+  const closedProps = props.filter((p) => p.status === "CLOSED").length;
   const saleCount = props.filter((p) => p.listingType === "SALE").length;
   const rentCount = props.filter((p) => p.listingType === "RENT").length;
   const heavyCount = props.filter((p) => p.listingType === "HEAVY_DEPOSIT").length;
@@ -718,9 +825,11 @@ function renderOverview() {
   ).length;
 
   $("kpi-total-props").textContent = String(props.length);
-  $("kpi-active-props").textContent = `${activeProps} Active • ${closedProps} Closed`;
+  $("kpi-active-props").textContent = `${activeProps} Active • ${soldRentedProps} Sold/Rented • ${closedProps} Closed`;
   $("kpi-type-split").textContent = `${saleCount} / ${rentCount} / ${heavyCount}`;
   $("kpi-total-users").textContent = String(state.users.length);
+  if ($("kpi-total-referrals")) $("kpi-total-referrals").textContent = String(state.referrals.length);
+  if ($("kpi-referral-codes")) $("kpi-referral-codes").textContent = `${state.referralCodes.length} unique referral codes`;
   $("kpi-active-passes").textContent = String(activePasses);
   $("kpi-total-chats").textContent = String(state.chats.length);
   $("overview-verified-count").textContent = `${verifiedCount} Verified`;
@@ -743,7 +852,7 @@ function renderOverview() {
           <div class="cell-title">${escapeHtml(p.title)}</div>
           <div class="cell-sub">${escapeHtml(p.location)} • ${escapeHtml(p.ownerName || "Owner")}</div>
         </td>
-        <td><span class="badge badge-${(p.listingType || "sale").toLowerCase()}">${escapeHtml(getListingTypeLabel(p.listingType))}</span></td>
+        <td><span class="badge ${getListingBadgeClass(p.listingType)}">${escapeHtml(getListingTypeLabel(p.listingType))}</span></td>
         <td><strong>${escapeHtml(formatINR(p.price, p.listingType))}</strong></td>
       </tr>`
       )
@@ -810,15 +919,19 @@ function renderPropertiesTable() {
   }
 
   tbody.innerHTML = list
-    .map(
-      (p) => `
+    .map((p) => {
+      const curStatus = p.status || "ACTIVE";
+      const statusOptions = LISTING_STATUSES.map(
+        (s) => `<option value="${s.value}" ${curStatus === s.value ? "selected" : ""}>${s.label}</option>`
+      ).join("");
+      return `
     <tr data-id="${escapeHtml(p.id)}" class="${state.previewPropertyId === p.id ? "is-selected" : ""}">
       <td>
         <div class="cell-title">${escapeHtml(p.title)}</div>
         <div class="cell-sub">📍 ${escapeHtml(p.location)} • ${p.bedrooms || 0} BHK • ${p.areaSqFt || 0} sq.ft</div>
       </td>
       <td>
-        <span class="badge badge-${(p.listingType || "sale").toLowerCase()}">${escapeHtml(getListingTypeLabel(p.listingType))}</span>
+        <span class="badge ${getListingBadgeClass(p.listingType)}">${escapeHtml(getListingTypeLabel(p.listingType))}</span>
         <div class="cell-sub" style="margin-top:4px;">${escapeHtml(getCategoryLabel(p.propertyCategory))}</div>
       </td>
       <td><strong>${escapeHtml(formatINR(p.price, p.listingType))}</strong></td>
@@ -827,8 +940,10 @@ function renderPropertiesTable() {
         <div class="cell-sub">${escapeHtml(formatTimestamp(p.updatedAt))}</div>
       </td>
       <td>
-        <div style="display:flex;flex-direction:column;gap:4px;align-items:flex-start;">
-          <span class="badge ${p.status === "CLOSED" ? "badge-closed" : "badge-active"}">${escapeHtml(p.status || "ACTIVE")}</span>
+        <div style="display:flex;flex-direction:column;gap:5px;align-items:flex-start;">
+          <select class="select js-prop-status-select" data-id="${escapeHtml(p.id)}" style="width:auto;min-height:30px;padding:3px 8px;font-size:12px;font-weight:700;">
+            ${statusOptions}
+          </select>
           ${p.verifiedListing ? `<span class="badge badge-verified">✓ Verified</span>` : ""}
         </div>
       </td>
@@ -837,12 +952,11 @@ function renderPropertiesTable() {
           <button class="btn btn-secondary btn-sm js-prop-contact" data-id="${escapeHtml(p.id)}" type="button" title="Reveal Contact Vault">📞 Contact</button>
           <button class="btn btn-secondary btn-sm js-prop-edit" data-id="${escapeHtml(p.id)}" type="button">✏️ Edit</button>
           <button class="btn btn-secondary btn-sm js-prop-verify" data-id="${escapeHtml(p.id)}" type="button">${p.verifiedListing ? "Unverify" : "✓ Verify"}</button>
-          <button class="btn btn-secondary btn-sm js-prop-status" data-id="${escapeHtml(p.id)}" type="button">${p.status === "ACTIVE" ? "Close" : "Reopen"}</button>
           <button class="btn btn-danger btn-sm js-prop-delete" data-id="${escapeHtml(p.id)}" type="button">🗑</button>
         </div>
       </td>
-    </tr>`
-    )
+    </tr>`;
+    })
     .join("");
 }
 
@@ -860,9 +974,15 @@ const PRESET_VISUAL_META = {
   plot: { icon: "🗺️", label: "Plot / Land", tone: "plot" }
 };
 
+function getListingBadgeClass(type) {
+  if (type === "RENT") return "badge-rent";
+  if (type === "HEAVY_DEPOSIT") return "badge-heavy_deposit";
+  return "badge-sale";
+}
+
 function isRenderableImageUrl(rawKey) {
   const s = String(rawKey || "").trim();
-  return /^https?:\/\//i.test(s) || /^data:image\/(png|jpeg|jpg|webp|gif);base64,/i.test(s);
+  return /^https:\/\//i.test(s) || /^data:image\/(png|jpeg|jpg|webp|gif);base64,/i.test(s);
 }
 
 function getPresetVisual(rawKey, category) {
@@ -970,7 +1090,7 @@ function renderPreviewContactBox(contact) {
     </div>
     <div class="action-row">
       ${cleanPhone ? `<a class="btn btn-primary btn-sm" href="tel:${escapeHtml(cleanPhone)}">📞 Call</a>` : ""}
-      ${contact.whatsappEnabled && waDigits ? `<a class="btn btn-emerald btn-sm" target="_blank" rel="noopener" href="https://wa.me/${escapeHtml(waDigits)}">💬 WhatsApp</a>` : ""}
+      ${contact.whatsappEnabled && waDigits ? `<a class="btn btn-emerald btn-sm" target="_blank" rel="noopener noreferrer" href="https://wa.me/${escapeHtml(waDigits)}">💬 WhatsApp</a>` : ""}
       ${contact.contactPhone ? `<button class="btn btn-secondary btn-sm js-preview-copy-phone" data-phone="${escapeHtml(contact.contactPhone)}" type="button">📋 Copy</button>` : ""}
     </div>
   `;
@@ -1005,16 +1125,21 @@ function renderPropertyPreview({ reloadContact = true } = {}) {
       <div class="preview-price-row">
         <div class="preview-price">${escapeHtml(formatINR(prop.price, prop.listingType))}</div>
         <div class="preview-badge-row">
-          <span class="badge badge-${(prop.listingType || "sale").toLowerCase()}">${escapeHtml(getListingTypeLabel(prop.listingType))}</span>
-          <span class="badge ${prop.status === "CLOSED" ? "badge-closed" : "badge-active"}">${escapeHtml(prop.status || "ACTIVE")}</span>
+          <span class="badge ${getListingBadgeClass(prop.listingType)}">${escapeHtml(getListingTypeLabel(prop.listingType))}</span>
+          <span class="badge ${getStatusBadgeClass(prop.status)}">${escapeHtml(getStatusLabel(prop.status))}</span>
           ${prop.verifiedListing ? `<span class="badge badge-verified">✓ Verified</span>` : ""}
         </div>
       </div>
       ${prop.listingType === "RENT" && Number(prop.depositAmount) > 0 ? `<div class="cell-sub" style="margin-top:4px;font-weight:700;color:var(--primary);">Deposit: ₹${Number(prop.depositAmount).toLocaleString("en-IN")}</div>` : ""}
       ${prop.listingType === "HEAVY_DEPOSIT" && Number(prop.monthlyRent) > 0 ? `<div class="cell-sub" style="margin-top:4px;font-weight:700;color:var(--primary);">Monthly Rent: ₹${Number(prop.monthlyRent).toLocaleString("en-IN")}/mo</div>` : ""}
       <div class="preview-location" style="margin-top:8px;">
-        <span>📍 ${escapeHtml(prop.location || "Location not set")}</span>
-        ${mapsUrl ? `<a href="${mapsUrl}" target="_blank" rel="noopener" style="font-size:12px;font-weight:700;">Open Map ↗</a>` : ""}
+        <span>📍 ${escapeHtml(
+          [prop.location, prop.city, prop.state]
+            .map((v) => String(v || "").trim())
+            .filter((v, idx, arr) => v && arr.findIndex((x) => x.toLowerCase() === v.toLowerCase()) === idx)
+            .join(", ") + (prop.pinCode ? ` - ${String(prop.pinCode).trim()}` : "") || "Location not set"
+        )}</span>
+        ${mapsUrl ? `<a href="${mapsUrl}" target="_blank" rel="noopener noreferrer" style="font-size:12px;font-weight:700;">Open Map ↗</a>` : ""}
       </div>
     </div>
 
@@ -1099,6 +1224,7 @@ function renderPropertyPreview({ reloadContact = true } = {}) {
 
   $("property-preview-footer").innerHTML = `
     <div class="action-row">
+      <button class="btn btn-emerald btn-sm js-prop-share" data-id="${escapeHtml(prop.id)}" type="button" title="Share property details with app link">📤 Share Listing</button>
       <button class="btn btn-primary btn-sm js-prop-edit" data-id="${escapeHtml(prop.id)}" type="button">✏️ Edit</button>
       <button class="btn btn-secondary btn-sm js-prop-verify" data-id="${escapeHtml(prop.id)}" type="button">${prop.verifiedListing ? "Unverify" : "✓ Verify"}</button>
       <button class="btn btn-secondary btn-sm js-prop-status" data-id="${escapeHtml(prop.id)}" type="button">${prop.status === "ACTIVE" ? "Close" : "Reopen"}</button>
@@ -1129,11 +1255,89 @@ async function loadPreviewContactVault(propertyId) {
   }
 }
 
+function getAppShareUrl() {
+  const configured = ($("cfg-play-url")?.value || "").trim();
+  if (/^https:\/\//i.test(configured)) return configured;
+  return DEFAULT_APP_PLAY_STORE_URL;
+}
+
+function buildPropertySharePayload(prop) {
+  const appUrl = getAppShareUrl();
+  const typeLabel = getListingTypeLabel(prop.listingType);
+  const priceLabel = formatINR(prop.price, prop.listingType);
+  const categoryLabel = getCategoryLabel(prop.propertyCategory);
+
+  const specs = [categoryLabel];
+  if (Number(prop.bedrooms) > 0) specs.push(`${prop.bedrooms} BHK`);
+  if (Number(prop.areaSqFt) > 0) specs.push(`${Number(prop.areaSqFt).toLocaleString("en-IN")} sq.ft`);
+  if ((prop.floor || "").trim()) specs.push(`Floor: ${prop.floor.trim()}`);
+  if (prop.listingType === "RENT" && Number(prop.depositAmount) > 0) {
+    specs.push(`Deposit: ₹${Number(prop.depositAmount).toLocaleString("en-IN")}`);
+  }
+  if (prop.listingType === "HEAVY_DEPOSIT" && Number(prop.monthlyRent) > 0) {
+    specs.push(`Monthly Rent: ₹${Number(prop.monthlyRent).toLocaleString("en-IN")}/mo`);
+  }
+  if ((prop.buildingAge || "").trim()) specs.push(`Building Age: ${prop.buildingAge.trim()}`);
+  if (typeof prop.hasLift === "boolean") specs.push(`Lift: ${prop.hasLift ? "Yes" : "No"}`);
+
+  const desc = (prop.description || "").trim();
+  const shortDesc = desc.length > 180 ? `${desc.slice(0, 177)}…` : desc;
+
+  const lines = [
+    `🏠 ${prop.title || "Property Listing"} (${typeLabel})`,
+    `💰 ${priceLabel}`,
+    `📍 ${prop.location || "Location on request"}`,
+    `✨ ${specs.join(" • ")}`
+  ];
+  if (shortDesc) lines.push("", shortDesc);
+  lines.push("", `📲 View on Property Broker App: ${appUrl}`);
+
+  const fullMessage = lines.join("\n");
+  const shareTitle = `${prop.title || "Property Listing"} — ${priceLabel}`;
+  const shareTextWithoutDuplicateUrl = lines.slice(0, -1).join("\n") + "\n📲 View on Property Broker App:";
+  return { title: shareTitle, text: shareTextWithoutDuplicateUrl, url: appUrl, fullMessage };
+}
+
+function openShareFallbackModal(payload) {
+  const textEl = $("share-preview-text");
+  if (textEl) textEl.value = payload.fullMessage;
+
+  const waBtn = $("share-btn-whatsapp");
+  if (waBtn) {
+    waBtn.href = `https://wa.me/?text=${encodeURIComponent(payload.fullMessage)}`;
+  }
+  const mailBtn = $("share-btn-email");
+  if (mailBtn) {
+    mailBtn.href = `mailto:?subject=${encodeURIComponent(payload.title)}&body=${encodeURIComponent(payload.fullMessage)}`;
+  }
+  openModal("modal-share-listing");
+}
+
+async function sharePropertyListing(prop) {
+  const payload = buildPropertySharePayload(prop);
+  if (typeof navigator !== "undefined" && typeof navigator.share === "function") {
+    try {
+      await navigator.share({
+        title: payload.title,
+        text: payload.text,
+        url: payload.url
+      });
+      showToast("Listing shared successfully!", "success");
+      return;
+    } catch (err) {
+      if (err?.name === "AbortError") return;
+    }
+  }
+  openShareFallbackModal(payload);
+}
+
 async function handlePropertyActionClick(btn) {
   const prop = state.properties.find((p) => p.id === btn.dataset.id);
   if (!prop) return;
 
-  if (btn.classList.contains("js-prop-contact")) {
+  if (btn.classList.contains("js-prop-share")) {
+    await sharePropertyListing(prop);
+  } else if (btn.classList.contains("js-prop-contact")) {
     openContactVault(prop);
   } else if (btn.classList.contains("js-prop-edit")) {
     openPropertyModal(prop);
@@ -1186,47 +1390,642 @@ async function handlePropertyActionClick(btn) {
 
 // ---------------- Rendering: Users & Premium Passes ----------------
 
-function renderUsersTable() {
-  const q = ($("user-search").value || "").toLowerCase().trim();
-  const roleFilter = $("user-filter-role").value;
+function toTimestampMillis(ts) {
+  if (!ts) return null;
+  if (typeof ts.toMillis === "function") return ts.toMillis();
+  if (typeof ts.seconds === "number") return ts.seconds * 1000;
+  if (ts instanceof Date) {
+    const ms = ts.getTime();
+    return Number.isNaN(ms) ? null : ms;
+  }
+  if (typeof ts === "number" && Number.isFinite(ts) && ts > 0) return ts;
+  if (typeof ts === "string") {
+    const parsed = Date.parse(ts);
+    return Number.isNaN(parsed) ? null : parsed;
+  }
+  return null;
+}
+
+function formatRelativeTime(ms) {
+  if (!ms) return "Never";
+  const diffSec = Math.max(0, Math.floor((Date.now() - ms) / 1000));
+  if (diffSec < 60) return "Just now";
+  const mins = Math.floor(diffSec / 60);
+  if (mins < 60) return `${mins}m ago`;
+  const hours = Math.floor(mins / 60);
+  if (hours < 24) return `${hours}h ago`;
+  const days = Math.floor(hours / 24);
+  if (days === 1) return "Yesterday";
+  if (days < 7) return `${days}d ago`;
+  if (days < 30) return `${Math.floor(days / 7)}w ago`;
+  return new Date(ms).toLocaleDateString("en-IN", {
+    day: "2-digit",
+    month: "short",
+    year: "numeric"
+  });
+}
+
+function formatExactMillis(ms) {
+  if (!ms) return "—";
+  return new Date(ms).toLocaleString("en-IN", {
+    day: "2-digit",
+    month: "short",
+    year: "numeric",
+    hour: "2-digit",
+    minute: "2-digit"
+  });
+}
+
+function resolveUserLastActive(user) {
+  const candidates = [];
+  const pushCandidate = (ts, source) => {
+    const ms = toTimestampMillis(ts);
+    if (ms && ms > 0) candidates.push({ ms, source });
+  };
+
+  pushCandidate(user.lastActiveAt, "App session");
+  pushCandidate(user.lastSignInTime || user.metadata?.lastSignInTime, "Auth sign-in");
+  if (state.adminUser && user.id === state.adminUser.uid && state.adminUser.metadata?.lastSignInTime) {
+    pushCandidate(state.adminUser.metadata.lastSignInTime, "Admin sign-in");
+  }
+  pushCandidate(user.updatedAt, "Profile activity");
+  pushCandidate(user.createdAt, "Account joined");
+
+  for (const p of state.properties) {
+    if (p.ownerId === user.id) {
+      pushCandidate(p.updatedAt, "Listing update");
+      pushCandidate(p.createdAt, "Listed property");
+    }
+  }
+
+  for (const c of state.chats) {
+    const isParticipant =
+      c.buyerId === user.id ||
+      c.ownerId === user.id ||
+      (Array.isArray(c.participantUids) && c.participantUids.includes(user.id));
+    if (isParticipant) {
+      pushCandidate(c.updatedAt, "Chat message");
+      pushCandidate(c.createdAt, "Started chat");
+    }
+  }
+
+  const membership = state.memberships.get(user.id);
+  if (membership) {
+    pushCandidate(membership.updatedAt, "Premium pass");
+    pushCandidate(membership.activatedAt, "Premium pass");
+  }
+
+  if (!candidates.length) {
+    return { ms: null, relative: "No activity", exact: "No recorded activity", source: "", recency: "idle" };
+  }
+
+  candidates.sort((a, b) => b.ms - a.ms);
+  const latest = candidates[0];
+  const ageMin = Math.max(0, (Date.now() - latest.ms) / 60000);
+  const recency = ageMin <= 15 ? "online" : ageMin <= 24 * 60 ? "recent" : "idle";
+
+  return {
+    ms: latest.ms,
+    relative: formatRelativeTime(latest.ms),
+    exact: formatExactMillis(latest.ms),
+    source: latest.source,
+    recency
+  };
+}
+
+function getReferralInstallCountForUser(user) {
+  const code = (user?.referralCode || "").trim().toUpperCase();
+  const codeDoc = state.referralCodes.find((r) => r.id === code || r.ownerId === user?.id);
+  const logCount = state.referrals.filter((r) => r.referrerUserId === user?.id || (code && r.referralCode === code)).length;
+  return Math.max(Number(codeDoc?.installCount) || 0, logCount);
+}
+
+function getRewardSlabLabel(installCount) {
+  const count = Number(installCount) || 0;
+  if (count >= 500) return { label: "🏆 ₹5,000 Mega Slab", badge: "badge-active" };
+  if (count >= 100) return { label: "🎯 ₹100 Milestone Bonus", badge: "badge-heavy_deposit" };
+  if (count >= 1) return { label: `₹${count} Earned (₹1/ref)`, badge: "badge-sale" };
+  return { label: "No installs yet", badge: "badge-neutral" };
+}
+
+function normalizeRegionLabel(raw) {
+  const clean = String(raw || "").trim().replace(/\s+/g, " ");
+  return clean || "";
+}
+
+function resolveUserRegion(user) {
+  let city = normalizeRegionLabel(user.city);
+  let stateName = normalizeRegionLabel(user.state);
+  let pinCode = normalizeRegionLabel(user.pinCode);
+  let source = city || stateName ? "Profile" : "";
+
+  if (!city || !stateName) {
+    const ownedProp = state.properties.find(
+      (p) => p.ownerId === user.id && (normalizeRegionLabel(p.city) || normalizeRegionLabel(p.state))
+    );
+    if (ownedProp) {
+      if (!city) city = normalizeRegionLabel(ownedProp.city);
+      if (!stateName) stateName = normalizeRegionLabel(ownedProp.state);
+      if (!pinCode) pinCode = normalizeRegionLabel(ownedProp.pinCode);
+      if (!source && (city || stateName)) source = "Listing";
+    }
+  }
+
+  return {
+    city,
+    state: stateName,
+    pinCode,
+    source,
+    cityKey: city || "Unspecified",
+    stateKey: stateName || "Unspecified"
+  };
+}
+
+function resolveUserAppVersion(user) {
+  const version = String(user.appVersion || "").trim();
+  const code = Number(user.appVersionCode) || 0;
+  if (!version && !code) {
+    return { key: "UNKNOWN", label: "Not reported", sub: "Pre-v6.0 / Legacy", isKnown: false };
+  }
+  const cleanVer = version.replace(/^v/i, "");
+  return {
+    key: cleanVer || `build-${code}`,
+    label: cleanVer ? `v${cleanVer}` : `Build ${code}`,
+    sub: code > 0 ? `Build ${code}` : "Android App",
+    isKnown: true
+  };
+}
+
+function computeUserRegionalSummary() {
+  const stateMap = new Map();
+  const cityMap = new Map();
+  const versionMap = new Map();
+  let locatedUsers = 0;
+
+  state.users.forEach((u) => {
+    const region = resolveUserRegion(u);
+    const ver = resolveUserAppVersion(u);
+    if (region.city || region.state) locatedUsers += 1;
+
+    // State aggregation
+    const stEntry = stateMap.get(region.stateKey) || {
+      state: region.stateKey,
+      count: 0,
+      cities: new Map()
+    };
+    stEntry.count += 1;
+    if (region.city) {
+      stEntry.cities.set(region.city, (stEntry.cities.get(region.city) || 0) + 1);
+    }
+    stateMap.set(region.stateKey, stEntry);
+
+    // City + State aggregation
+    const cityCompositeKey = `${region.cityKey}|||${region.stateKey}`;
+    const ctEntry = cityMap.get(cityCompositeKey) || {
+      city: region.cityKey,
+      state: region.stateKey,
+      count: 0
+    };
+    ctEntry.count += 1;
+    cityMap.set(cityCompositeKey, ctEntry);
+
+    // Version aggregation
+    const verEntry = versionMap.get(ver.key) || {
+      key: ver.key,
+      label: ver.label,
+      count: 0,
+      isKnown: ver.isKnown
+    };
+    verEntry.count += 1;
+    versionMap.set(ver.key, verEntry);
+  });
+
+  const sortByCountDesc = (a, b) => {
+    if (a.state === "Unspecified" && b.state !== "Unspecified") return 1;
+    if (b.state === "Unspecified" && a.state !== "Unspecified") return -1;
+    if (a.city === "Unspecified" && b.city !== "Unspecified") return 1;
+    if (b.city === "Unspecified" && a.city !== "Unspecified") return -1;
+    if (b.count !== a.count) return b.count - a.count;
+    return String(a.city || a.state).localeCompare(String(b.city || b.state));
+  };
+
+  const stateRows = Array.from(stateMap.values()).sort(sortByCountDesc);
+  const cityRows = Array.from(cityMap.values()).sort(sortByCountDesc);
+  const versionRows = Array.from(versionMap.values()).sort((a, b) => {
+    if (a.key === "UNKNOWN" && b.key !== "UNKNOWN") return 1;
+    if (b.key === "UNKNOWN" && a.key !== "UNKNOWN") return -1;
+    return b.count - a.count || b.label.localeCompare(a.label);
+  });
+
+  return {
+    totalUsers: state.users.length,
+    locatedUsers,
+    stateRows,
+    cityRows,
+    versionRows
+  };
+}
+
+function syncUserFilterDropdowns(summary) {
+  const stateSel = $("user-filter-state");
+  const citySel = $("user-filter-city");
+  const versionSel = $("user-filter-version");
+  if (!stateSel || !citySel || !versionSel) return;
+
+  const prevState = stateSel.value || "ALL";
+  const prevCity = citySel.value || "ALL";
+  const prevVersion = versionSel.value || "ALL";
+
+  stateSel.innerHTML =
+    `<option value="ALL">All States (${summary.totalUsers})</option>` +
+    summary.stateRows
+      .map((s) => `<option value="${escapeHtml(s.state)}">${escapeHtml(s.state)} (${s.count})</option>`)
+      .join("");
+  stateSel.value = summary.stateRows.some((s) => s.state === prevState) ? prevState : "ALL";
+
+  const scopedCities =
+    stateSel.value === "ALL"
+      ? summary.cityRows
+      : summary.cityRows.filter((c) => c.state === stateSel.value);
+  citySel.innerHTML =
+    `<option value="ALL">All Cities (${scopedCities.reduce((a, b) => a + b.count, 0)})</option>` +
+    scopedCities
+      .map(
+        (c) =>
+          `<option value="${escapeHtml(c.city)}">${escapeHtml(c.city)}${
+            stateSel.value === "ALL" && c.state !== "Unspecified" ? ` (${escapeHtml(c.state)})` : ""
+          } — ${c.count}</option>`
+      )
+      .join("");
+  citySel.value = scopedCities.some((c) => c.city === prevCity) ? prevCity : "ALL";
+
+  versionSel.innerHTML =
+    `<option value="ALL">All Versions (${summary.totalUsers})</option>` +
+    summary.versionRows
+      .map((v) => `<option value="${escapeHtml(v.key)}">${escapeHtml(v.label)} (${v.count})</option>`)
+      .join("");
+  versionSel.value = summary.versionRows.some((v) => v.key === prevVersion) ? prevVersion : "ALL";
+}
+
+function renderUsersRegionalAndVersionSummary(summary) {
+  const total = summary.totalUsers;
+  const knownStates = summary.stateRows.filter((s) => s.state !== "Unspecified");
+  const knownCities = summary.cityRows.filter((c) => c.city !== "Unspecified");
+  const knownVersions = summary.versionRows.filter((v) => v.isKnown);
+
+  if ($("users-kpi-total")) $("users-kpi-total").textContent = String(total);
+  if ($("users-kpi-located")) {
+    $("users-kpi-located").textContent = `${summary.locatedUsers} of ${total} with City/State`;
+  }
+  if ($("users-kpi-states")) $("users-kpi-states").textContent = String(knownStates.length);
+  if ($("users-kpi-top-state")) {
+    const topState = knownStates[0];
+    $("users-kpi-top-state").textContent = topState
+      ? `Top: ${topState.state} (${topState.count})`
+      : "No state data yet";
+  }
+  if ($("users-kpi-cities")) $("users-kpi-cities").textContent = String(knownCities.length);
+  if ($("users-kpi-top-city")) {
+    const topCity = knownCities[0];
+    $("users-kpi-top-city").textContent = topCity
+      ? `Top: ${topCity.city} (${topCity.count})`
+      : "No city data yet";
+  }
+  if ($("users-kpi-versions")) $("users-kpi-versions").textContent = String(knownVersions.length);
+  if ($("users-kpi-latest-version")) {
+    const topVer = knownVersions[0];
+    if (topVer && total > 0) {
+      const pct = Math.round((topVer.count / total) * 100);
+      $("users-kpi-latest-version").textContent = `${topVer.label}: ${topVer.count} users (${pct}%)`;
+    } else {
+      $("users-kpi-latest-version").textContent = "Waiting for v6.0 sign-ins";
+    }
+  }
+
+  if ($("users-state-total-badge")) {
+    $("users-state-total-badge").textContent = `${knownStates.length} States • ${total} Total`;
+  }
+  if ($("users-city-total-badge")) {
+    $("users-city-total-badge").textContent = `${knownCities.length} Cities • ${total} Total`;
+  }
+
+  const activeStateFilter = $("user-filter-state")?.value || "ALL";
+  const activeCityFilter = $("user-filter-city")?.value || "ALL";
+  const activeVerFilter = $("user-filter-version")?.value || "ALL";
+
+  // State-wise breakdown table
+  const stateTbody = $("users-by-state-tbody");
+  const stateTfoot = $("users-by-state-tfoot");
+  if (stateTbody && stateTfoot) {
+    if (!summary.stateRows.length) {
+      stateTbody.innerHTML = `<tr><td colspan="5"><div class="empty-state">No registered users yet.</div></td></tr>`;
+      stateTfoot.innerHTML = "";
+    } else {
+      stateTbody.innerHTML = summary.stateRows
+        .map((row) => {
+          const pct = total > 0 ? Math.round((row.count / total) * 100) : 0;
+          const topCitiesList = Array.from(row.cities.entries())
+            .sort((a, b) => b[1] - a[1])
+            .slice(0, 3)
+            .map(([name, cnt]) => `${name} (${cnt})`)
+            .join(", ");
+          const isSelected = activeStateFilter === row.state;
+          return `
+          <tr class="${isSelected ? "is-region-active" : ""}">
+            <td><strong>${escapeHtml(row.state)}</strong></td>
+            <td><span class="badge badge-sale">${row.count}</span></td>
+            <td>
+              <div class="region-share-cell">
+                <div class="region-share-bar"><span style="width:${Math.max(4, pct)}%"></span></div>
+                <span class="cell-sub">${pct}%</span>
+              </div>
+            </td>
+            <td class="cell-sub">${escapeHtml(topCitiesList || "—")}</td>
+            <td>
+              <button class="btn ${isSelected ? "btn-primary" : "btn-secondary"} btn-sm js-filter-state-row" data-state="${escapeHtml(row.state)}" type="button">
+                ${isSelected ? "Showing" : "View"}
+              </button>
+            </td>
+          </tr>`;
+        })
+        .join("");
+      stateTfoot.innerHTML = `
+        <tr class="regional-total-row">
+          <td><strong>Grand Total (${knownStates.length} States)</strong></td>
+          <td><strong>${total} Users</strong></td>
+          <td colspan="3" class="cell-sub">100% of registered app accounts</td>
+        </tr>`;
+    }
+  }
+
+  // City-wise breakdown table
+  const cityTbody = $("users-by-city-tbody");
+  const cityTfoot = $("users-by-city-tfoot");
+  if (cityTbody && cityTfoot) {
+    if (!summary.cityRows.length) {
+      cityTbody.innerHTML = `<tr><td colspan="5"><div class="empty-state">No registered users yet.</div></td></tr>`;
+      cityTfoot.innerHTML = "";
+    } else {
+      cityTbody.innerHTML = summary.cityRows
+        .map((row) => {
+          const pct = total > 0 ? Math.round((row.count / total) * 100) : 0;
+          const isSelected = activeCityFilter === row.city && (activeStateFilter === "ALL" || activeStateFilter === row.state);
+          return `
+          <tr class="${isSelected ? "is-region-active" : ""}">
+            <td><strong>${escapeHtml(row.city)}</strong></td>
+            <td class="cell-sub">${escapeHtml(row.state)}</td>
+            <td><span class="badge badge-active">${row.count}</span></td>
+            <td>
+              <div class="region-share-cell">
+                <div class="region-share-bar is-city"><span style="width:${Math.max(4, pct)}%"></span></div>
+                <span class="cell-sub">${pct}%</span>
+              </div>
+            </td>
+            <td>
+              <button class="btn ${isSelected ? "btn-primary" : "btn-secondary"} btn-sm js-filter-city-row" data-city="${escapeHtml(row.city)}" data-state="${escapeHtml(row.state)}" type="button">
+                ${isSelected ? "Showing" : "View"}
+              </button>
+            </td>
+          </tr>`;
+        })
+        .join("");
+      cityTfoot.innerHTML = `
+        <tr class="regional-total-row">
+          <td colspan="2"><strong>Grand Total (${knownCities.length} Cities)</strong></td>
+          <td><strong>${total} Users</strong></td>
+          <td colspan="2" class="cell-sub">100% of registered app accounts</td>
+        </tr>`;
+    }
+  }
+
+  // Version chips strip
+  const versionChips = $("users-version-chips");
+  if (versionChips) {
+    const chipsHtml = [
+      `<button class="chip ${activeVerFilter === "ALL" ? "active" : ""}" data-version="ALL" type="button">All Versions (${total})</button>`,
+      ...summary.versionRows.map(
+        (v) =>
+          `<button class="chip ${activeVerFilter === v.key ? "active" : ""}" data-version="${escapeHtml(v.key)}" type="button">📱 ${escapeHtml(v.label)} (${v.count})</button>`
+      )
+    ];
+    versionChips.innerHTML = chipsHtml.join("");
+  }
+}
+
+function updateUserLastActiveSortUi() {
+  const th = $("th-user-last-active");
+  const btn = $("btn-sort-last-active");
+  const icon = $("sort-last-active-icon");
+  if (!th || !btn || !icon) return;
+
+  const dir = state.userLastActiveSort;
+  const isSorted = dir === "desc" || dir === "asc";
+  btn.classList.toggle("is-sorted", isSorted);
+
+  if (dir === "desc") {
+    th.setAttribute("aria-sort", "descending");
+    icon.textContent = "↓";
+    btn.title = "Sorted: Most Recently Active first (click for Most Inactive first)";
+    btn.setAttribute("aria-label", "Last Active sorted descending (most active first). Activate to sort ascending.");
+  } else if (dir === "asc") {
+    th.setAttribute("aria-sort", "ascending");
+    icon.textContent = "↑";
+    btn.title = "Sorted: Most Inactive first (click to reset to default order)";
+    btn.setAttribute("aria-label", "Last Active sorted ascending (most inactive first). Activate to reset sort.");
+  } else {
+    th.setAttribute("aria-sort", "none");
+    icon.textContent = "⇅";
+    btn.title = "Click to sort by Last Active (Most Active → Most Inactive → Default)";
+    btn.setAttribute("aria-label", "Sort users by Last Active");
+  }
+}
+
+function getFilteredSortedUserRows() {
+  const q = ($("user-search")?.value || "").toLowerCase().trim();
+  const roleFilter = $("user-filter-role")?.value || "ALL";
+  const stateFilter = $("user-filter-state")?.value || "ALL";
+  const cityFilter = $("user-filter-city")?.value || "ALL";
+  const versionFilter = $("user-filter-version")?.value || "ALL";
+  const verifiedFilter = $("user-filter-verified")?.value || "ALL";
+  const statusFilter = $("user-filter-status")?.value || "ALL";
+
+  const hasActiveFilter =
+    Boolean(q) ||
+    roleFilter !== "ALL" ||
+    stateFilter !== "ALL" ||
+    cityFilter !== "ALL" ||
+    versionFilter !== "ALL" ||
+    verifiedFilter !== "ALL" ||
+    statusFilter !== "ALL";
+
+  const hasAnyFilterOrSort = hasActiveFilter || state.userLastActiveSort !== "none";
 
   const list = state.users.filter((u) => {
+    const region = resolveUserRegion(u);
+    const ver = resolveUserAppVersion(u);
+    const isVerified = Boolean(u.verified);
+    const isSuspended = Boolean(u.isSuspended);
     if (roleFilter !== "ALL" && u.role !== roleFilter) return false;
+    if (stateFilter !== "ALL" && region.stateKey !== stateFilter) return false;
+    if (cityFilter !== "ALL" && region.cityKey !== cityFilter) return false;
+    if (versionFilter !== "ALL" && ver.key !== versionFilter) return false;
+    if (verifiedFilter === "VERIFIED" && !isVerified) return false;
+    if (verifiedFilter === "UNVERIFIED" && isVerified) return false;
+    if (statusFilter === "SUSPENDED" && !isSuspended) return false;
+    if (statusFilter === "ACTIVE" && isSuspended) return false;
     if (q) {
-      const hay = `${u.displayName || ""} ${u.email || ""} ${u.id}`.toLowerCase();
+      const hay = `${u.displayName || ""} ${u.email || ""} ${region.city} ${region.state} ${region.pinCode} ${ver.label} ${isVerified ? "verified" : "unverified"} ${isSuspended ? "suspended banned" : "active"} ${u.referralCode || ""} ${u.referredByCode || ""} ${u.id}`.toLowerCase();
       if (!hay.includes(q)) return false;
     }
     return true;
   });
 
+  const rows = list.map((u) => ({
+    u,
+    lastActive: resolveUserLastActive(u)
+  }));
+
+  if (state.userLastActiveSort === "desc") {
+    rows.sort((a, b) => {
+      const am = a.lastActive.ms ?? -1;
+      const bm = b.lastActive.ms ?? -1;
+      if (bm !== am) return bm - am;
+      return String(a.u.displayName || "").localeCompare(String(b.u.displayName || ""));
+    });
+  } else if (state.userLastActiveSort === "asc") {
+    rows.sort((a, b) => {
+      const am = a.lastActive.ms ?? -1;
+      const bm = b.lastActive.ms ?? -1;
+      if (am !== bm) return am - bm;
+      return String(a.u.displayName || "").localeCompare(String(b.u.displayName || ""));
+    });
+  }
+
+  return {
+    rows,
+    hasActiveFilter,
+    hasAnyFilterOrSort,
+    totalCount: state.users.length
+  };
+}
+
+function renderUsersTable() {
+  const summary = computeUserRegionalSummary();
+  syncUserFilterDropdowns(summary);
+  renderUsersRegionalAndVersionSummary(summary);
+  updateUserLastActiveSortUi();
+
+  const { rows, hasActiveFilter, hasAnyFilterOrSort, totalCount } = getFilteredSortedUserRows();
+  $("btn-user-clear-filters")?.classList.toggle("hidden", !hasAnyFilterOrSort);
+
+  const exportBtn = $("btn-export-users");
+  if (exportBtn) {
+    exportBtn.disabled = rows.length === 0;
+    exportBtn.textContent = hasActiveFilter
+      ? `⬇ Export Filtered CSV (${rows.length})`
+      : `⬇ Export Users CSV (${rows.length})`;
+    exportBtn.title = hasActiveFilter
+      ? `Export ${rows.length} of ${totalCount} filtered users to CSV`
+      : `Export all ${rows.length} users in the current table view to CSV`;
+  }
+
   const tbody = $("users-tbody");
-  if (!list.length) {
-    tbody.innerHTML = `<tr><td colspan="5"><div class="empty-state">No registered users match your filter.</div></td></tr>`;
+  if (!rows.length) {
+    tbody.innerHTML = `<tr><td colspan="10"><div class="empty-state">No registered users match your filter.</div></td></tr>`;
     return;
   }
 
-  tbody.innerHTML = list
-    .map((u) => {
+  tbody.innerHTML = rows
+    .map(({ u, lastActive }) => {
       const listingCount = state.properties.filter((p) => p.ownerId === u.id).length;
+      const refInstalls = getReferralInstallCountForUser(u);
+      const region = resolveUserRegion(u);
+      const ver = resolveUserAppVersion(u);
+      const isVerified = Boolean(u.verified);
+      const isSuspended = Boolean(u.isSuspended);
+      const isAdminAccount = Boolean(
+        u.email && u.email.toLowerCase() === ADMIN_EMAIL.toLowerCase()
+      );
       const roleOptions = USER_ROLES.map(
         (r) => `<option value="${r.value}" ${u.role === r.value ? "selected" : ""}>${r.label}</option>`
       ).join("");
+      const locationHtml =
+        region.city || region.state
+          ? `<div class="cell-title">${escapeHtml(region.city || "City not set")}</div>
+             <div class="cell-sub">${escapeHtml(region.state || "State not set")}${
+               region.pinCode ? ` • ${escapeHtml(region.pinCode)}` : ""
+             }${region.source === "Listing" ? " • from listing" : ""}</div>`
+          : `<span class="cell-sub">Not set yet</span>`;
+      const versionBadgeClass = ver.isKnown ? "badge-version" : "badge-neutral";
+      const verifiedSince = isVerified && u.verifiedAt ? `Verified ${formatTimestamp(u.verifiedAt)}` : "";
+      const suspendedSince = isSuspended && u.suspendedAt ? `Suspended ${formatTimestamp(u.suspendedAt)}` : "";
       return `
-      <tr>
+      <tr class="${isSuspended ? "is-user-suspended" : ""}">
         <td>
-          <div class="cell-title">${escapeHtml(u.displayName || "Unnamed User")}</div>
+          <div class="cell-title user-name-cell">
+            <span>${escapeHtml(u.displayName || "Unnamed User")}</span>
+            ${isVerified ? `<span class="user-verified-chip" title="Admin identity verified">✓ Verified</span>` : ""}
+            ${isSuspended ? `<span class="user-suspended-chip" title="${escapeHtml(suspendedSince || "Account suspended from app access")}">🚫 Suspended</span>` : ""}
+          </div>
           <div class="cell-sub">${escapeHtml(u.email || "No email")} • <code>${escapeHtml(u.id.slice(0, 10))}…</code></div>
+          ${suspendedSince ? `<div class="cell-sub" style="color:var(--danger);margin-top:2px;">${escapeHtml(suspendedSince)}</div>` : ""}
+        </td>
+        <td>${locationHtml}</td>
+        <td>
+          <span class="badge ${versionBadgeClass}">${escapeHtml(ver.label)}</span>
+          <div class="cell-sub" style="margin-top:4px;">${escapeHtml(ver.sub)}</div>
         </td>
         <td>
           <select class="select js-user-role" data-uid="${escapeHtml(u.id)}" style="width:auto;min-height:34px;padding:4px 10px;font-size:12.5px;">
             ${roleOptions}
           </select>
         </td>
+        <td>
+          <label class="verify-toggle ${isVerified ? "is-verified" : ""}" title="${escapeHtml(verifiedSince || "Toggle to mark user as Verified in Firestore")}">
+            <input
+              type="checkbox"
+              class="js-user-verify-toggle"
+              data-uid="${escapeHtml(u.id)}"
+              role="switch"
+              aria-checked="${isVerified ? "true" : "false"}"
+              aria-label="Mark ${escapeHtml(u.displayName || u.email || "user")} as Verified"
+              ${isVerified ? "checked" : ""}
+            />
+            <span class="verify-toggle-track" aria-hidden="true"></span>
+            <span class="verify-toggle-text">${isVerified ? "Verified" : "Unverified"}</span>
+          </label>
+          ${verifiedSince ? `<div class="cell-sub" style="margin-top:4px;">${escapeHtml(verifiedSince)}</div>` : ""}
+        </td>
+        <td>
+          ${u.referralCode
+            ? `<span class="badge badge-referral-code">${escapeHtml(u.referralCode)}</span>
+               <div class="cell-sub" style="margin-top:4px;">${refInstalls} app ${refInstalls === 1 ? "install" : "installs"}</div>`
+            : `<span class="cell-sub">Pending</span>`}
+          ${u.referredByCode ? `<div class="cell-sub" style="margin-top:2px;">Joined via <code>${escapeHtml(u.referredByCode)}</code></div>` : ""}
+        </td>
         <td><strong>${listingCount}</strong> listings</td>
         <td class="cell-sub">${escapeHtml(formatTimestamp(u.createdAt))}</td>
         <td>
+          <div class="last-active-cell" title="${escapeHtml(lastActive.exact)}">
+            <div class="last-active-main">
+              <span class="activity-dot is-${escapeHtml(lastActive.recency)}" aria-hidden="true"></span>
+              <span>${escapeHtml(lastActive.relative)}</span>
+            </div>
+            <div class="cell-sub">${escapeHtml(lastActive.exact)}${lastActive.source ? ` • ${escapeHtml(lastActive.source)}` : ""}</div>
+          </div>
+        </td>
+        <td>
           <div class="action-row">
-            <button class="btn btn-secondary btn-sm js-user-pass" data-uid="${escapeHtml(u.id)}" type="button">⭐ 7-Day Pass</button>
+            <button
+              class="btn btn-sm js-user-suspend-toggle ${isSuspended ? "btn-unsuspend" : "btn-suspend"}"
+              data-uid="${escapeHtml(u.id)}"
+              data-suspended="${isSuspended ? "true" : "false"}"
+              type="button"
+              aria-pressed="${isSuspended ? "true" : "false"}"
+              title="${isAdminAccount ? "Admin account cannot be suspended" : isSuspended ? "Restore app access for this user" : "Suspend / Ban user to block app access"}"
+              ${isAdminAccount ? "disabled" : ""}
+            >${isSuspended ? "✓ Unsuspend" : "🚫 Suspend"}</button>
+            <button class="btn btn-secondary btn-sm js-user-pass" data-uid="${escapeHtml(u.id)}" type="button">⭐ Pass / Credits</button>
             <button class="btn btn-danger btn-sm js-user-delete" data-uid="${escapeHtml(u.id)}" type="button">🗑 Remove</button>
           </div>
         </td>
@@ -1235,10 +2034,116 @@ function renderUsersTable() {
     .join("");
 }
 
+function renderReferralsView() {
+  const codesTbody = $("referral-codes-tbody");
+  const installsTbody = $("referral-installs-tbody");
+  if (!codesTbody || !installsTbody) return;
+
+  const q = ($("referral-search")?.value || "").toLowerCase().trim();
+
+  // Merge live install counts from /referrals and /referral_codes so counts are always exact
+  const installCountsByCode = new Map();
+  state.referrals.forEach((r) => {
+    const c = (r.referralCode || "").toUpperCase();
+    if (c) installCountsByCode.set(c, (installCountsByCode.get(c) || 0) + 1);
+  });
+
+  const mergedCodes = state.referralCodes.map((rc) => {
+    const code = (rc.code || rc.id || "").toUpperCase();
+    const owner = state.users.find((u) => u.id === rc.ownerId);
+    const totalInstalls = Math.max(Number(rc.installCount) || 0, installCountsByCode.get(code) || 0);
+    return {
+      code,
+      ownerId: rc.ownerId || "",
+      ownerName: rc.ownerName || owner?.displayName || "Property Broker User",
+      ownerEmail: owner?.email || "",
+      installCount: totalInstalls,
+      updatedAt: rc.updatedAt || rc.createdAt
+    };
+  });
+  mergedCodes.sort((a, b) => b.installCount - a.installCount);
+
+  const totalInstallsAll = Math.max(
+    state.referrals.length,
+    mergedCodes.reduce((sum, item) => sum + item.installCount, 0)
+  );
+  const top = mergedCodes[0];
+  const milestoneCount = mergedCodes.filter((c) => c.installCount >= 100).length;
+
+  if ($("ref-kpi-codes")) $("ref-kpi-codes").textContent = String(mergedCodes.length);
+  if ($("ref-kpi-installs")) $("ref-kpi-installs").textContent = String(totalInstallsAll);
+  if ($("ref-kpi-top-code")) $("ref-kpi-top-code").textContent = top && top.installCount > 0 ? top.code : "—";
+  if ($("ref-kpi-top-sub")) {
+    $("ref-kpi-top-sub").textContent =
+      top && top.installCount > 0 ? `${top.ownerName} • ${top.installCount} installs` : "No installs yet";
+  }
+  if ($("ref-kpi-milestones")) $("ref-kpi-milestones").textContent = String(milestoneCount);
+  if ($("referral-installs-badge")) {
+    $("referral-installs-badge").textContent = `${state.referrals.length} Installs`;
+  }
+
+  const filteredCodes = mergedCodes.filter((item) => {
+    if (!q) return true;
+    const hay = `${item.code} ${item.ownerName} ${item.ownerEmail} ${item.ownerId}`.toLowerCase();
+    return hay.includes(q);
+  });
+
+  if (!filteredCodes.length) {
+    codesTbody.innerHTML = `<tr><td colspan="6"><div class="empty-state">No referral codes found yet. Each user automatically receives a unique code when they sign in to the app.</div></td></tr>`;
+  } else {
+    codesTbody.innerHTML = filteredCodes
+      .map((item, idx) => {
+        const slab = getRewardSlabLabel(item.installCount);
+        return `
+        <tr>
+          <td><strong>#${idx + 1}</strong></td>
+          <td><span class="badge badge-referral-code">${escapeHtml(item.code)}</span></td>
+          <td>
+            <div class="cell-title">${escapeHtml(item.ownerName)}</div>
+            <div class="cell-sub">${escapeHtml(item.ownerEmail || item.ownerId)}</div>
+          </td>
+          <td>
+            <strong style="font-size:16px;color:var(--primary);">${item.installCount}</strong>
+            <span class="cell-sub"> ${item.installCount === 1 ? "person" : "people"}</span>
+          </td>
+          <td><span class="badge ${slab.badge}">${escapeHtml(slab.label)}</span></td>
+          <td class="cell-sub">${escapeHtml(formatTimestamp(item.updatedAt))}</td>
+        </tr>`;
+      })
+      .join("");
+  }
+
+  const filteredInstalls = state.referrals.filter((rec) => {
+    if (!q) return true;
+    const hay = `${rec.referredUserName || ""} ${rec.referredUserEmail || ""} ${rec.referralCode || ""} ${rec.referrerName || ""}`.toLowerCase();
+    return hay.includes(q);
+  });
+
+  if (!filteredInstalls.length) {
+    installsTbody.innerHTML = `<tr><td colspan="4"><div class="empty-state">No app installs with referral codes recorded yet.</div></td></tr>`;
+  } else {
+    installsTbody.innerHTML = filteredInstalls
+      .map((rec) => `
+      <tr>
+        <td>
+          <div class="cell-title">${escapeHtml(rec.referredUserName || "App User")}</div>
+          <div class="cell-sub">${escapeHtml(rec.referredUserEmail || rec.referredUserId || rec.id)}</div>
+        </td>
+        <td><span class="badge badge-referral-code">${escapeHtml(rec.referralCode || "—")}</span></td>
+        <td>
+          <div class="cell-title">${escapeHtml(rec.referrerName || "Referrer")}</div>
+          <div class="cell-sub"><code>${escapeHtml(String(rec.referrerUserId || "").slice(0, 12))}…</code></div>
+        </td>
+        <td class="cell-sub">${escapeHtml(formatTimestamp(rec.createdAt))}</td>
+      </tr>`)
+      .join("");
+  }
+}
+
 function renderPremiumTable() {
   const tbody = $("premium-tbody");
   if (!state.users.length) {
-    tbody.innerHTML = `<tr><td colspan="5"><div class="empty-state">No users found yet.</div></td></tr>`;
+    tbody.innerHTML = `<tr><td colspan="6"><div class="empty-state">No users found yet.</div></td></tr>`;
     return;
   }
 
@@ -1246,6 +2151,10 @@ function renderPremiumTable() {
     .map((u) => {
       const m = state.memberships.get(u.id);
       const isLive = Boolean(m?.premiumActive && (!m.expiresAtMillis || m.expiresAtMillis > Date.now()));
+      const quotaLimit = Number(m?.contactQuotaLimit) > 0 ? Number(m.contactQuotaLimit) : BUYER_PASS_CONTACT_LIMIT;
+      const contactsUsed = Number(m?.contactsUsed) || 0;
+      const saleCredits = Number(m?.saleListingCredits) || 0;
+      const rentCredits = Number(m?.rentListingCredits) || 0;
       return `
       <tr>
         <td>
@@ -1253,8 +2162,12 @@ function renderPremiumTable() {
           <div class="cell-sub">${escapeHtml(u.email || u.id)}</div>
         </td>
         <td>
-          <span class="badge ${isLive ? "badge-active" : "badge-neutral"}">${isLive ? "⭐ ACTIVE PASS" : "Free Tier"}</span>
+          <span class="badge ${isLive ? "badge-active" : "badge-neutral"}">${isLive ? "⭐ 1-MONTH PASS ACTIVE" : "Standard"}</span>
           <div class="cell-sub" style="margin-top:4px;">${escapeHtml(m?.planName || "No active pass")}</div>
+        </td>
+        <td>
+          <div class="cell-title">${isLive ? `${contactsUsed} / ${quotaLimit} contacts` : "Map & Contacts Locked"}</div>
+          <div class="cell-sub">Sale credits: ${saleCredits} • Rent/Deposit credits: ${rentCredits}</div>
         </td>
         <td>${m?.expiresAtMillis ? escapeHtml(formatShortDate(m.expiresAtMillis)) : "—"}</td>
         <td>
@@ -1263,7 +2176,7 @@ function renderPremiumTable() {
         </td>
         <td>
           <div class="action-row">
-            <button class="btn btn-emerald btn-sm js-user-pass" data-uid="${escapeHtml(u.id)}" type="button">${isLive ? "Extend / Edit" : "+ Grant 7-Day Pass"}</button>
+            <button class="btn btn-emerald btn-sm js-user-pass" data-uid="${escapeHtml(u.id)}" type="button">${isLive ? "Edit / Top-Up" : "+ Grant 1-Mo Pass"}</button>
             ${isLive ? `<button class="btn btn-danger btn-sm js-quick-revoke" data-uid="${escapeHtml(u.id)}" type="button">Revoke</button>` : ""}
           </div>
         </td>
@@ -1460,7 +2373,7 @@ async function openContactVault(prop) {
         <div><span class="badge ${c.whatsappEnabled ? "badge-active" : "badge-neutral"}">${c.whatsappEnabled ? "✓ WhatsApp Enabled" : "WhatsApp Disabled"}</span></div>
         <div class="action-row" style="margin-top:6px;">
           <a class="btn btn-primary btn-sm" href="tel:${escapeHtml(cleanPhone)}">📞 Call Owner</a>
-          ${c.whatsappEnabled && waDigits ? `<a class="btn btn-emerald btn-sm" target="_blank" rel="noopener" href="https://wa.me/${escapeHtml(waDigits)}">💬 WhatsApp</a>` : ""}
+          ${c.whatsappEnabled && waDigits ? `<a class="btn btn-emerald btn-sm" target="_blank" rel="noopener noreferrer" href="https://wa.me/${escapeHtml(waDigits)}">💬 WhatsApp</a>` : ""}
           <button id="btn-copy-phone" class="btn btn-secondary btn-sm" type="button">📋 Copy Phone</button>
         </div>
       </div>`;
@@ -1480,11 +2393,15 @@ function openPassModal(uid) {
   $("pass-uid").value = uid;
   $("pass-user-name").textContent = user.displayName || "User";
   $("pass-user-email").textContent = user.email || uid;
-  $("pass-plan").value = mem?.planName || "7-Day Premium Pass";
+  $("pass-plan").value = mem?.planName || "1-Month Buyer Pass (10 Contacts + Map)";
   $("pass-days").value = String(PREMIUM_PASS_DAYS_DEFAULT);
   $("pass-amount").value = String(mem?.amountPaid ?? PREMIUM_PASS_PRICE_DEFAULT);
+  if ($("pass-quota")) $("pass-quota").value = String(mem?.contactQuotaLimit || BUYER_PASS_CONTACT_LIMIT);
+  if ($("pass-used")) $("pass-used").value = String(mem?.contactsUsed || 0);
+  if ($("pass-sale-credits")) $("pass-sale-credits").value = String(mem?.saleListingCredits || 0);
+  if ($("pass-rent-credits")) $("pass-rent-credits").value = String(mem?.rentListingCredits || 0);
   $("pass-ref").value = mem?.referenceCode || `ADMIN-${Date.now().toString().slice(-6)}`;
-  $("pass-active").checked = true;
+  $("pass-active").checked = mem ? Boolean(mem.premiumActive) : true;
   openModal("modal-pass");
 }
 
@@ -1524,10 +2441,210 @@ function openChatInspector(chatId) {
   );
 }
 
+// ---------------- Topbar Notifications & Unread Badge ----------------
+
+function initNotificationReadState() {
+  const saved = Number(localStorage.getItem(NOTIF_LAST_READ_STORAGE_KEY));
+  if (Number.isFinite(saved) && saved > 0) {
+    state.notifLastReadMs = saved;
+  } else {
+    state.notifLastReadMs = Date.now() - 24 * 60 * 60 * 1000;
+  }
+}
+
+function toNotifMillis(ts) {
+  if (!ts) return 0;
+  if (typeof ts.toMillis === "function") return ts.toMillis();
+  if (typeof ts.seconds === "number") return ts.seconds * 1000;
+  if (typeof ts === "number") return ts;
+  const parsed = Date.parse(ts);
+  return Number.isNaN(parsed) ? 0 : parsed;
+}
+
+function buildNotificationItems() {
+  const items = [];
+
+  state.properties.slice(0, 12).forEach((p) => {
+    const ms = toNotifMillis(p.updatedAt || p.createdAt);
+    if (!ms) return;
+    items.push({
+      id: `prop:${p.id}`,
+      type: "property",
+      targetId: p.id,
+      icon: "🏠",
+      title: p.title || "Property Listing",
+      subtitle: `${getListingTypeLabel(p.listingType)} • ${p.location || "Listing updated"}`,
+      ms
+    });
+  });
+
+  state.chats.slice(0, 12).forEach((c) => {
+    const ms = toNotifMillis(c.updatedAt || c.createdAt);
+    if (!ms) return;
+    items.push({
+      id: `chat:${c.id}`,
+      type: "chat",
+      targetId: c.id,
+      icon: "💬",
+      title: `Chat: ${c.propertyTitle || "Inquiry"}`,
+      subtitle: `${c.buyerName || "Buyer"}: ${c.lastMessage || "New message"}`,
+      ms
+    });
+  });
+
+  state.users.slice(0, 12).forEach((u) => {
+    const ms = toNotifMillis(u.createdAt);
+    if (!ms) return;
+    items.push({
+      id: `user:${u.id}`,
+      type: "user",
+      targetId: u.id,
+      icon: "👤",
+      title: `New User: ${u.displayName || "Member"}`,
+      subtitle: u.email || u.role || "Registered account",
+      ms
+    });
+  });
+
+  state.auditLogs.slice(0, 12).forEach((a) => {
+    const ms = toNotifMillis(a.createdAt);
+    if (!ms) return;
+    const meta = AUDIT_ACTION_META[a.action] || { label: "Admin Action" };
+    items.push({
+      id: `audit:${a.id}`,
+      type: "audit",
+      targetId: a.id,
+      icon: "🛡️",
+      title: meta.label,
+      subtitle: a.summary || a.entityType || "Activity recorded",
+      ms
+    });
+  });
+
+  return items.sort((a, b) => b.ms - a.ms).slice(0, 18);
+}
+
+function renderNotifications() {
+  const badgeEl = $("notif-badge");
+  const bellBtn = $("btn-notifications");
+  const pillEl = $("notif-unread-pill");
+  const listEl = $("notif-list");
+  if (!badgeEl || !bellBtn) return;
+
+  const feed = buildNotificationItems();
+  const unreadCount = feed.filter((item) => item.ms > state.notifLastReadMs).length;
+
+  if (unreadCount > 0) {
+    badgeEl.textContent = unreadCount > 99 ? "99+" : String(unreadCount);
+    badgeEl.classList.remove("hidden");
+    bellBtn.classList.add("has-unread");
+    bellBtn.setAttribute("aria-label", `Notifications (${unreadCount} unread)`);
+  } else {
+    badgeEl.textContent = "0";
+    badgeEl.classList.add("hidden");
+    bellBtn.classList.remove("has-unread");
+    bellBtn.setAttribute("aria-label", "Notifications (no unread activity)");
+  }
+
+  if (pillEl) {
+    pillEl.textContent = `${unreadCount} unread`;
+    pillEl.className = `badge ${unreadCount > 0 ? "badge-active" : "badge-neutral"}`;
+  }
+
+  if (!listEl) return;
+  if (!feed.length) {
+    listEl.innerHTML = `<div class="notif-empty">No recent activity yet.</div>`;
+    return;
+  }
+
+  listEl.innerHTML = feed
+    .map((item) => {
+      const unread = item.ms > state.notifLastReadMs;
+      return `
+        <button
+          class="notif-item ${unread ? "is-unread" : ""}"
+          type="button"
+          data-notif-type="${escapeHtml(item.type)}"
+          data-notif-target="${escapeHtml(item.targetId)}"
+        >
+          <span class="notif-item-icon" aria-hidden="true">${item.icon}</span>
+          <span class="notif-item-body">
+            <div class="notif-item-title">${escapeHtml(item.title)}</div>
+            <div class="notif-item-sub">${escapeHtml(item.subtitle)}</div>
+            <div class="notif-item-time">${escapeHtml(formatTimestamp(item.ms))}</div>
+          </span>
+          ${unread ? `<span class="notif-unread-dot" aria-label="Unread"></span>` : ""}
+        </button>`;
+    })
+    .join("");
+}
+
+function setNotificationsOpen(open) {
+  state.notifOpen = Boolean(open);
+  const pop = $("notif-popover");
+  const btn = $("btn-notifications");
+  if (pop) pop.classList.toggle("hidden", !state.notifOpen);
+  if (btn) btn.setAttribute("aria-expanded", String(state.notifOpen));
+  if (state.notifOpen) renderNotifications();
+}
+
+function markAllNotificationsRead() {
+  state.notifLastReadMs = Date.now();
+  localStorage.setItem(NOTIF_LAST_READ_STORAGE_KEY, String(state.notifLastReadMs));
+  renderNotifications();
+}
+
 // ---------------- Event Bindings ----------------
 
 function bindEvents() {
+  initNotificationReadState();
   $("btn-theme-toggle").addEventListener("click", toggleTheme);
+
+  $("btn-notifications")?.addEventListener("click", (e) => {
+    e.stopPropagation();
+    setNotificationsOpen(!state.notifOpen);
+  });
+  $("btn-notif-mark-read")?.addEventListener("click", () => {
+    markAllNotificationsRead();
+    showToast("All activity notifications marked as read.", "success");
+  });
+  $("btn-notif-view-audit")?.addEventListener("click", () => {
+    markAllNotificationsRead();
+    setNotificationsOpen(false);
+    switchView("settings");
+    switchSettingsTab("audit");
+  });
+  $("notif-list")?.addEventListener("click", (e) => {
+    const itemBtn = e.target.closest(".notif-item");
+    if (!itemBtn) return;
+    const type = itemBtn.dataset.notifType;
+    const targetId = itemBtn.dataset.notifTarget;
+    markAllNotificationsRead();
+    setNotificationsOpen(false);
+    if (type === "property") {
+      switchView("properties");
+      if (targetId) openPropertyPreview(targetId);
+    } else if (type === "chat") {
+      switchView("chats");
+      if (targetId) openChatInspector(targetId);
+    } else if (type === "user") {
+      switchView("users");
+    } else {
+      switchView("settings");
+      switchSettingsTab("audit");
+    }
+  });
+  document.addEventListener("click", (e) => {
+    if (state.notifOpen && !e.target.closest("#notif-menu-wrap")) {
+      setNotificationsOpen(false);
+    }
+  });
+  document.addEventListener("keydown", (e) => {
+    if (e.key === "Escape" && state.notifOpen) {
+      setNotificationsOpen(false);
+    }
+  });
+
   $("btn-mobile-menu").addEventListener("click", () => {
     $("sidebar").classList.toggle("open");
     $("sidebar-backdrop").classList.toggle("open");
@@ -1676,7 +2793,33 @@ function bindEvents() {
     renderPropertiesTable();
   });
 
+  $("properties-tbody").addEventListener("change", async (e) => {
+    const sel = e.target.closest(".js-prop-status-select");
+    if (!sel) return;
+    e.stopPropagation();
+    const id = sel.dataset.id;
+    const prop = state.properties.find((p) => p.id === id);
+    if (!prop) return;
+    const prevStatus = prop.status || "ACTIVE";
+    const nextStatus = sel.value;
+    try {
+      await updatePropertyStatus(id, nextStatus);
+      logAudit(
+        "PROPERTY_STATUS",
+        "PROPERTY",
+        id,
+        `Marked "${prop.title}" as ${getStatusLabel(nextStatus)}`,
+        `Previous: ${prevStatus} → New: ${nextStatus}`
+      );
+      showToast(`Listing marked as ${getStatusLabel(nextStatus)}`, "success");
+    } catch (err) {
+      sel.value = prevStatus;
+      showToast(err.message, "error");
+    }
+  });
+
   $("properties-tbody").addEventListener("click", async (e) => {
+    if (e.target.closest("select")) return;
     const btn = e.target.closest("button");
     if (btn) {
       await handlePropertyActionClick(btn);
@@ -1735,6 +2878,18 @@ function bindEvents() {
     await handlePropertyActionClick(btn);
   });
 
+  $("share-btn-copy")?.addEventListener("click", async () => {
+    const text = $("share-preview-text")?.value || "";
+    if (!text) return;
+    try {
+      await navigator.clipboard.writeText(text);
+      showToast("Listing details & app link copied!", "success");
+    } catch {
+      $("share-preview-text")?.select();
+      showToast("Press Ctrl+C / Cmd+C to copy the selected listing details.");
+    }
+  });
+
   // Map filters
   $("map-filter-chips").addEventListener("click", (e) => {
     const chip = e.target.closest(".chip");
@@ -1747,7 +2902,104 @@ function bindEvents() {
   // Users filters & actions
   $("user-search").addEventListener("input", renderUsersTable);
   $("user-filter-role").addEventListener("change", renderUsersTable);
+  $("user-filter-state")?.addEventListener("change", () => {
+    if ($("user-filter-city")) $("user-filter-city").value = "ALL";
+    renderUsersTable();
+  });
+  $("user-filter-city")?.addEventListener("change", renderUsersTable);
+  $("user-filter-version")?.addEventListener("change", renderUsersTable);
+  $("user-filter-verified")?.addEventListener("change", renderUsersTable);
+  $("user-filter-status")?.addEventListener("change", renderUsersTable);
+  $("btn-sort-last-active")?.addEventListener("click", () => {
+    state.userLastActiveSort =
+      state.userLastActiveSort === "none"
+        ? "desc"
+        : state.userLastActiveSort === "desc"
+          ? "asc"
+          : "none";
+    renderUsersTable();
+  });
+  $("btn-user-clear-filters")?.addEventListener("click", () => {
+    if ($("user-search")) $("user-search").value = "";
+    if ($("user-filter-role")) $("user-filter-role").value = "ALL";
+    if ($("user-filter-state")) $("user-filter-state").value = "ALL";
+    if ($("user-filter-city")) $("user-filter-city").value = "ALL";
+    if ($("user-filter-version")) $("user-filter-version").value = "ALL";
+    if ($("user-filter-verified")) $("user-filter-verified").value = "ALL";
+    if ($("user-filter-status")) $("user-filter-status").value = "ALL";
+    state.userLastActiveSort = "none";
+    renderUsersTable();
+  });
+  $("users-version-chips")?.addEventListener("click", (e) => {
+    const chip = e.target.closest(".chip[data-version]");
+    if (!chip) return;
+    if ($("user-filter-version")) $("user-filter-version").value = chip.dataset.version || "ALL";
+    renderUsersTable();
+  });
+  $("users-by-state-tbody")?.addEventListener("click", (e) => {
+    const btn = e.target.closest(".js-filter-state-row");
+    if (!btn) return;
+    const st = btn.dataset.state || "ALL";
+    const sel = $("user-filter-state");
+    if (sel) sel.value = sel.value === st ? "ALL" : st;
+    if ($("user-filter-city")) $("user-filter-city").value = "ALL";
+    renderUsersTable();
+  });
+  $("users-by-city-tbody")?.addEventListener("click", (e) => {
+    const btn = e.target.closest(".js-filter-city-row");
+    if (!btn) return;
+    const city = btn.dataset.city || "ALL";
+    const st = btn.dataset.state || "ALL";
+    const stateSel = $("user-filter-state");
+    const citySel = $("user-filter-city");
+    if (citySel && citySel.value === city) {
+      citySel.value = "ALL";
+    } else {
+      if (stateSel) stateSel.value = st;
+      renderUsersTable();
+      if (citySel) citySel.value = city;
+    }
+    renderUsersTable();
+  });
   $("users-tbody").addEventListener("change", async (e) => {
+    if (e.target.classList.contains("js-user-verify-toggle")) {
+      const input = e.target;
+      const uid = input.dataset.uid;
+      const targetUser = state.users.find((u) => u.id === uid);
+      const nextVerified = Boolean(input.checked);
+      const labelEl = input.closest(".verify-toggle");
+      input.disabled = true;
+      input.setAttribute("aria-checked", String(nextVerified));
+      labelEl?.classList.toggle("is-verified", nextVerified);
+      const textEl = labelEl?.querySelector(".verify-toggle-text");
+      if (textEl) textEl.textContent = nextVerified ? "Saving..." : "Saving...";
+      try {
+        await updateUserVerified(uid, nextVerified);
+        logAudit(
+          "USER_VERIFY",
+          "USER",
+          uid,
+          `${nextVerified ? "Verified" : "Unverified"} user "${targetUser?.displayName || uid}"`,
+          `${targetUser?.email || ""} • Role: ${targetUser?.role || "BUYER"} • verified: ${nextVerified}`
+        );
+        showToast(
+          nextVerified
+            ? `${targetUser?.displayName || "User"} marked as Verified!`
+            : `Verification removed for ${targetUser?.displayName || "User"}.`,
+          "success"
+        );
+      } catch (err) {
+        input.checked = !nextVerified;
+        input.setAttribute("aria-checked", String(!nextVerified));
+        labelEl?.classList.toggle("is-verified", !nextVerified);
+        if (textEl) textEl.textContent = !nextVerified ? "Verified" : "Unverified";
+        showToast(err.message || "Failed to update verification status.", "error");
+      } finally {
+        input.disabled = false;
+      }
+      return;
+    }
+
     if (!e.target.classList.contains("js-user-role")) return;
     const uid = e.target.dataset.uid;
     const targetUser = state.users.find((u) => u.id === uid);
@@ -1772,7 +3024,47 @@ function bindEvents() {
     if (!btn) return;
     const uid = btn.dataset.uid;
     const targetUser = state.users.find((u) => u.id === uid);
-    if (btn.classList.contains("js-user-pass")) {
+    if (btn.classList.contains("js-user-suspend-toggle")) {
+      if (targetUser?.email && targetUser.email.toLowerCase() === ADMIN_EMAIL.toLowerCase()) {
+        showToast("Admin account cannot be suspended.", "error");
+        return;
+      }
+      const currentlySuspended = btn.dataset.suspended === "true" || Boolean(targetUser?.isSuspended);
+      const nextSuspended = !currentlySuspended;
+      const userLabel = targetUser?.displayName || targetUser?.email || uid;
+      if (
+        nextSuspended &&
+        !window.confirm(
+          `Suspend "${userLabel}"? Their account will be blocked from accessing the app and Firestore immediately until you unsuspend them.`
+        )
+      ) {
+        return;
+      }
+      const prevText = btn.textContent;
+      btn.disabled = true;
+      btn.textContent = nextSuspended ? "Suspending..." : "Restoring...";
+      try {
+        await updateUserSuspended(uid, nextSuspended);
+        logAudit(
+          "USER_SUSPEND",
+          "USER",
+          uid,
+          `${nextSuspended ? "Suspended" : "Unsuspended"} user "${userLabel}"`,
+          `${targetUser?.email || ""} • Role: ${targetUser?.role || "BUYER"} • isSuspended: ${nextSuspended}`
+        );
+        showToast(
+          nextSuspended
+            ? `${userLabel} has been suspended from app access.`
+            : `Access restored for ${userLabel}.`,
+          "success"
+        );
+      } catch (err) {
+        btn.textContent = prevText;
+        showToast(err.message || "Failed to update suspension status.", "error");
+      } finally {
+        btn.disabled = false;
+      }
+    } else if (btn.classList.contains("js-user-pass")) {
       openPassModal(uid);
     } else if (btn.classList.contains("js-user-delete")) {
       if (!window.confirm("Remove this user's Firestore profile & pass record?")) return;
@@ -1830,6 +3122,10 @@ function bindEvents() {
     const amountPaid = $("pass-amount").value;
     const referenceCode = $("pass-ref").value;
     const premiumActive = $("pass-active").checked;
+    const contactQuotaLimit = $("pass-quota")?.value ?? BUYER_PASS_CONTACT_LIMIT;
+    const contactsUsed = $("pass-used")?.value ?? 0;
+    const saleListingCredits = $("pass-sale-credits")?.value ?? 0;
+    const rentListingCredits = $("pass-rent-credits")?.value ?? 0;
     try {
       await saveUserPremiumPass({
         userId: uid,
@@ -1837,18 +3133,22 @@ function bindEvents() {
         days,
         amountPaid,
         referenceCode,
-        premiumActive
+        premiumActive,
+        contactQuotaLimit,
+        contactsUsed,
+        saleListingCredits,
+        rentListingCredits
       });
       logAudit(
         premiumActive ? "PASS_GRANT" : "PASS_REVOKE",
         "MEMBERSHIP",
         uid,
-        `${premiumActive ? "Granted" : "Deactivated"} ${days}-Day Pass for ${targetUser?.displayName || uid}`,
-        `₹${amountPaid} • Ref: ${referenceCode}`
+        `${premiumActive ? "Saved" : "Deactivated"} ${days}-Day Buyer Pass for ${targetUser?.displayName || uid}`,
+        `₹${amountPaid} • Quota ${contactsUsed}/${contactQuotaLimit} • Credits S:${saleListingCredits} R:${rentListingCredits} • Ref: ${referenceCode}`
       );
       closeModal("modal-pass");
       await refreshMemberships();
-      showToast("7-Day Premium Pass updated live!", "success");
+      showToast("1-Month Buyer Pass & credits updated live!", "success");
     } catch (err) {
       showToast(err.message, "error");
     }
@@ -1981,16 +3281,16 @@ function bindEvents() {
 
   $("settings-form").addEventListener("submit", async (e) => {
     e.preventDefault();
-    const latestVersion = $("cfg-latest-version").value.trim() || "4.0";
+    const latestVersion = $("cfg-latest-version").value.trim() || "5.0";
     const maintenanceMode = $("cfg-maintenance").checked;
     try {
       await saveAppSettings(
         {
           latestVersion,
           minSupportedVersion: $("cfg-min-version").value.trim() || "2.0",
-          premiumPriceInr: Number($("cfg-premium-price").value) || 999,
-          premiumDurationDays: Number($("cfg-premium-days").value) || 7,
-          premiumActivationDate: $("cfg-launch-date").value || "2027-01-01",
+          premiumPriceInr: Number($("cfg-premium-price").value) || 0,
+          premiumDurationDays: Number($("cfg-premium-days").value) || 30,
+          premiumActivationDate: $("cfg-launch-date").value || "",
           supportEmail: $("cfg-support-email").value.trim(),
           supportWhatsapp: $("cfg-support-whatsapp").value.trim(),
           playStoreUrl: $("cfg-play-url").value.trim(),
@@ -2004,7 +3304,7 @@ function bindEvents() {
         "SETTINGS",
         "settings",
         `Updated live app config (v${latestVersion})`,
-        `Maintenance: ${maintenanceMode ? "ON" : "OFF"} • Pass: ₹${$("cfg-premium-price").value || 999}`
+        `Maintenance: ${maintenanceMode ? "ON" : "OFF"} • Premium Plan: Disabled (100% Free)`
       );
       showToast("Live app settings saved to Firestore!", "success");
     } catch (err) {
@@ -2028,15 +3328,105 @@ function bindEvents() {
   });
 
   $("btn-export-users").addEventListener("click", () => {
+    const { rows, hasActiveFilter, totalCount } = getFilteredSortedUserRows();
+    if (!rows.length) {
+      showToast("No matching users to export.", "error");
+      return;
+    }
+    const dateStamp = new Date().toISOString().slice(0, 10);
+    const filename = hasActiveFilter
+      ? `property-broker-users-filtered-${dateStamp}.csv`
+      : `property-broker-users-${dateStamp}.csv`;
+
     downloadCsv(
-      `property-broker-users-${new Date().toISOString().slice(0, 10)}.csv`,
-      ["UID", "Name", "Email", "Role", "Listings"],
-      state.users.map((u) => [
-        u.id, u.displayName, u.email, u.role,
-        state.properties.filter((p) => p.ownerId === u.id).length
-      ])
+      filename,
+      [
+        "UID",
+        "Name",
+        "Email",
+        "City",
+        "State",
+        "Pin_Code",
+        "App_Version",
+        "App_Version_Code",
+        "Role",
+        "Verified",
+        "Verified_At",
+        "Suspended",
+        "Suspended_At",
+        "Referral_Code",
+        "Referral_Installs",
+        "Referred_By_Code",
+        "Listings",
+        "Joined",
+        "Last_Active",
+        "Last_Active_Source"
+      ],
+      rows.map(({ u, lastActive }) => {
+        const region = resolveUserRegion(u);
+        const ver = resolveUserAppVersion(u);
+        return [
+          u.id,
+          u.displayName || "",
+          u.email || "",
+          region.city || "",
+          region.state || "",
+          region.pinCode || "",
+          ver.label,
+          u.appVersionCode || "",
+          u.role || "",
+          u.verified ? "Yes" : "No",
+          u.verified && u.verifiedAt ? formatTimestamp(u.verifiedAt) : "",
+          u.isSuspended ? "Yes" : "No",
+          u.isSuspended && u.suspendedAt ? formatTimestamp(u.suspendedAt) : "",
+          u.referralCode || "",
+          getReferralInstallCountForUser(u),
+          u.referredByCode || "",
+          state.properties.filter((p) => p.ownerId === u.id).length,
+          formatTimestamp(u.createdAt),
+          lastActive.exact,
+          lastActive.source
+        ];
+      })
     );
-    showToast("Users CSV downloaded.", "success");
+
+    const userWord = rows.length === 1 ? "user" : "users";
+    showToast(
+      hasActiveFilter
+        ? `Exported ${rows.length} of ${totalCount} filtered ${userWord} to CSV.`
+        : `Exported ${rows.length} ${userWord} to CSV.`,
+      "success"
+    );
+  });
+
+  $("btn-export-state-city-summary")?.addEventListener("click", () => {
+    const summary = computeUserRegionalSummary();
+    const rows = [
+      ...summary.stateRows.map((s) => ["STATE_TOTAL", s.state, "ALL CITIES", s.count]),
+      ...summary.cityRows.map((c) => ["CITY_TOTAL", c.state, c.city, c.count])
+    ];
+    downloadCsv(
+      `property-broker-state-city-users-${new Date().toISOString().slice(0, 10)}.csv`,
+      ["Breakdown_Type", "State", "City", "Total_Users"],
+      rows
+    );
+    showToast("State & City user totals CSV downloaded.", "success");
+  });
+
+  $("referral-search")?.addEventListener("input", renderReferralsView);
+
+  $("btn-export-referrals")?.addEventListener("click", () => {
+    downloadCsv(
+      `property-broker-referrals-${new Date().toISOString().slice(0, 10)}.csv`,
+      ["Referral_Code", "Code_Owner", "Owner_UID", "Total_App_Installs", "Reward_Slab"],
+      state.referralCodes.map((rc) => {
+        const code = (rc.code || rc.id || "").toUpperCase();
+        const logCount = state.referrals.filter((r) => (r.referralCode || "").toUpperCase() === code).length;
+        const count = Math.max(Number(rc.installCount) || 0, logCount);
+        return [code, rc.ownerName || "", rc.ownerId || "", count, getRewardSlabLabel(count).label];
+      })
+    );
+    showToast("Referrals CSV downloaded.", "success");
   });
 
   // Analytics range chips & CSV export

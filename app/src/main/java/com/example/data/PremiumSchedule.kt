@@ -1,57 +1,61 @@
 package com.example.data
 
-import java.util.Calendar
+import com.example.data.model.ListingType
+import com.example.data.model.PremiumMembership
 import java.util.TimeZone
 
 /**
- * Controls the scheduled launch of Premium features:
- * - Through 31 December 2026: All Premium options are hidden and Add Property + viewing
- *   Owner Contact Information are open free of charge across every service.
- * - From 1 January 2027 (00:00:00) onward: Premium options automatically activate across
- *   all services (Sale, Buy, Rent, Heavy Deposit) for Add Property and viewing Owner
- *   Contact Information for Buyers, Renters, and Heavy Deposit Seekers.
+ * Controls payment & premium pass access rules.
+ * The previously scheduled Premium Plan / payment activation has been removed —
+ * Property Broker is 100% Free for listing properties, viewing maps, and contacting owners.
  */
 object PremiumSchedule {
-  const val ACTIVATION_YEAR = 2027
-  const val ACTIVATION_MONTH = Calendar.JANUARY // 0-indexed (January)
-  const val ACTIVATION_DAY = 1
-  const val ACTIVATION_DATE_LABEL = "1 January 2027"
+  const val SALE_LISTING_FEE_INR = 0L
+  const val RENT_LISTING_FEE_INR = 0L
+  const val BUYER_PASS_FEE_INR = 0L
+  const val EXTRA_CONTACTS_TOPUP_INR = 0L
+  const val BUYER_PASS_DURATION_DAYS = 30L
+  const val MONTHLY_CONTACT_BASE_QUOTA = 10L
+  const val EXTRA_CONTACTS_PACK_SIZE = 10L
 
-  fun activationStartMillis(timeZone: TimeZone = TimeZone.getDefault()): Long {
-    val cal =
-      Calendar.getInstance(timeZone).apply {
-        set(Calendar.YEAR, ACTIVATION_YEAR)
-        set(Calendar.MONTH, ACTIVATION_MONTH)
-        set(Calendar.DAY_OF_MONTH, ACTIVATION_DAY)
-        set(Calendar.HOUR_OF_DAY, 0)
-        set(Calendar.MINUTE, 0)
-        set(Calendar.SECOND, 0)
-        set(Calendar.MILLISECOND, 0)
-      }
-    return cal.timeInMillis
-  }
+  fun testingWindowEndMillis(): Long = 0L
 
-  fun isPremiumFeatureEnabled(
-    nowMillis: Long = System.currentTimeMillis(),
-    timeZone: TimeZone = TimeZone.getDefault(),
-  ): Boolean = nowMillis >= activationStartMillis(timeZone)
+  fun activationStartMillis(timeZone: TimeZone = TimeZone.getTimeZone("Asia/Kolkata")): Long =
+    Long.MAX_VALUE
 
-  fun isFreeAccessPeriod(
-    nowMillis: Long = System.currentTimeMillis(),
-    timeZone: TimeZone = TimeZone.getDefault(),
-  ): Boolean = !isPremiumFeatureEnabled(nowMillis, timeZone)
+  fun isTestingWindowActive(nowMillis: Long = System.currentTimeMillis()): Boolean = false
+
+  fun isPermanentlyActive(nowMillis: Long = System.currentTimeMillis()): Boolean = false
+
+  fun isPaymentSystemLive(nowMillis: Long = System.currentTimeMillis()): Boolean = false
+
+  fun isFreeHoldPeriod(nowMillis: Long = System.currentTimeMillis()): Boolean = true
+
+  // Compatibility aliases
+  fun isPremiumFeatureEnabled(nowMillis: Long = System.currentTimeMillis()): Boolean = false
+
+  fun isFreeAccessPeriod(nowMillis: Long = System.currentTimeMillis()): Boolean = true
+
+  fun requiredListingFeeInr(listingType: ListingType): Long = 0L
 
   fun canAddProperty(
-    hasActivePremium: Boolean,
+    listingType: ListingType,
+    membership: PremiumMembership?,
     nowMillis: Long = System.currentTimeMillis(),
-    timeZone: TimeZone = TimeZone.getDefault(),
-  ): Boolean = isFreeAccessPeriod(nowMillis, timeZone) || hasActivePremium
+  ): Boolean = true
+
+  fun canViewMap(
+    isOwner: Boolean,
+    membership: PremiumMembership?,
+    nowMillis: Long = System.currentTimeMillis(),
+  ): Boolean = true
 
   fun canViewContact(
     isOwner: Boolean,
     isUnlocked: Boolean,
-    hasActivePremium: Boolean,
     nowMillis: Long = System.currentTimeMillis(),
-    timeZone: TimeZone = TimeZone.getDefault(),
-  ): Boolean = isFreeAccessPeriod(nowMillis, timeZone) || isOwner || isUnlocked || hasActivePremium
+  ): Boolean = true
+
+  fun scheduleSummaryText(nowMillis: Long = System.currentTimeMillis()): String =
+    "Property Broker is 100% Free for all users — no Premium plan or listing fee is active."
 }

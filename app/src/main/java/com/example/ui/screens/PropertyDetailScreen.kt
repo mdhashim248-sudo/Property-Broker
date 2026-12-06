@@ -41,6 +41,7 @@ import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.LockOpen
 import androidx.compose.material.icons.filled.Payments
 import androidx.compose.material.icons.filled.Schedule
+import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.SquareFoot
 import androidx.compose.material.icons.filled.Videocam
 import androidx.compose.material.icons.outlined.FavoriteBorder
@@ -54,6 +55,7 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
@@ -80,15 +82,26 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.example.BuildConfig
 import com.example.R
 import com.example.data.LocationResolver
+import com.example.data.PaymentPurpose
 import com.example.data.UiState
+import com.example.data.model.ListingStatus
 import com.example.data.model.ListingType
-import com.example.data.model.PaymentMethod
+import com.example.data.model.PremiumMembership
 import com.example.data.model.PropertyCategory
 import com.example.data.model.PropertyContact
 import com.example.data.model.PropertyFormatters
+import com.example.data.model.PropertyListing
+import androidx.compose.foundation.clickable
+import androidx.compose.material.icons.filled.EditNote
+import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.PlayCircleFilled
+import com.example.ui.components.FullScreenPhotoGalleryDialog
 import com.example.ui.components.PropertyPhotoImage
+import com.example.ui.components.UpiPaymentDialog
+import com.example.ui.components.WalkthroughVideoPlayerDialog
 import com.example.ui.theme.BrokerAmber
 import com.example.ui.theme.BrokerBlue
 import com.example.ui.theme.BrokerDeepPurple
@@ -112,23 +125,36 @@ fun PropertyDetailScreen(
   onBack: () -> Unit,
 ) {
   val propertyState by viewModel.propertyState.collectAsStateWithLifecycle()
+  val membership by viewModel.membership.collectAsStateWithLifecycle()
+  val hasMapAccess by viewModel.hasMapAccess.collectAsStateWithLifecycle()
   val hasContactAccess by viewModel.hasContactAccess.collectAsStateWithLifecycle()
   val protectedContact by viewModel.protectedContact.collectAsStateWithLifecycle()
   val contactLoading by viewModel.contactLoading.collectAsStateWithLifecycle()
   val statusMessage by viewModel.statusMessage.collectAsStateWithLifecycle()
+  val playableVideoUri by viewModel.playableVideoUri.collectAsStateWithLifecycle()
+  val videoLoading by viewModel.videoLoading.collectAsStateWithLifecycle()
+  val context = LocalContext.current
 
   PropertyDetailContent(
     propertyState = propertyState,
+    membership = membership,
+    hasMapAccess = hasMapAccess,
     hasContactAccess = hasContactAccess,
     protectedContact = protectedContact,
     contactLoading = contactLoading,
     statusMessage = statusMessage,
+    playableVideoUri = playableVideoUri,
+    videoLoading = videoLoading,
     currentUserId = currentUserId,
     isFavorite = isFavorite,
     onToggleFavorite = onToggleFavorite,
     onClearStatusMessage = viewModel::clearStatusMessage,
-    onUnlockSingle = { viewModel.unlockSingleContact(PaymentMethod.UPI_VERIFIED) },
-    onActivatePass = { viewModel.activatePremiumPass(PaymentMethod.UPI_VERIFIED) },
+    onRevealContactWithPass = viewModel::revealContactWithBuyerPass,
+    onBuyBuyerPass999 = viewModel::purchaseBuyerPass999,
+    onBuyExtraContacts499 = viewModel::purchaseExtraContacts499,
+    onUpdateListingStatus = viewModel::updateListingStatus,
+    onWatchVideo = { property -> viewModel.loadWalkthroughVideo(context, property) },
+    onDismissVideo = viewModel::dismissVideoPlayer,
     onStartChat = { property ->
       viewModel.openChatWithOwner(
         property = property,
@@ -144,24 +170,34 @@ fun PropertyDetailScreen(
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 fun PropertyDetailContent(
-  propertyState: UiState<com.example.data.model.PropertyListing?>,
+  propertyState: UiState<PropertyListing?>,
+  membership: PremiumMembership? = null,
+  hasMapAccess: Boolean = false,
   hasContactAccess: Boolean,
   protectedContact: PropertyContact?,
   contactLoading: Boolean,
   statusMessage: String?,
+  playableVideoUri: Uri? = null,
+  videoLoading: Boolean = false,
   currentUserId: String,
   isFavorite: Boolean,
   onToggleFavorite: () -> Unit,
   onClearStatusMessage: () -> Unit,
-  onUnlockSingle: () -> Unit,
-  onActivatePass: () -> Unit,
-  onStartChat: (com.example.data.model.PropertyListing) -> Unit,
+  onRevealContactWithPass: () -> Unit = {},
+  onBuyBuyerPass999: (String) -> Unit = {},
+  onBuyExtraContacts499: (String) -> Unit = {},
+  onUpdateListingStatus: (ListingStatus) -> Unit = {},
+  onWatchVideo: (PropertyListing) -> Unit = {},
+  onDismissVideo: () -> Unit = {},
+  onStartChat: (PropertyListing) -> Unit,
   onDeleteProperty: (String) -> Unit,
   onBack: () -> Unit,
 ) {
   val context = LocalContext.current
   val snackbarHostState = remember { SnackbarHostState() }
-  var pendingPaymentMode by remember { mutableStateOf<String?>(null) }
+  var pendingPaymentPurpose by remember { mutableStateOf<PaymentPurpose?>(null) }
+  var showStatusDialog by remember { mutableStateOf(false) }
+  var viewerPhotoIndex by remember { mutableStateOf<Int?>(null) }
 
   LaunchedEffect(statusMessage) {
     statusMessage?.let {
@@ -170,47 +206,48 @@ fun PropertyDetailContent(
     }
   }
 
-  if (pendingPaymentMode != null) {
-    val isPass = pendingPaymentMode == "PASS"
-    AlertDialog(
-      onDismissRequest = { pendingPaymentMode = null },
-      title = {
-        Text(
-          text = if (isPass) "Get 7-Day Premium (₹999)" else "Pay ₹1000 to Unlock Contact",
-          fontWeight = FontWeight.Bold,
-          color = BrokerIndigo,
-        )
-      },
-      text = {
-        Text(
-          text =
-            if (isPass)
-              "Unlock direct owner phone numbers across all listings for 7 days (₹999)."
-            else
-              "Pay ₹1,000 to unlock this owner's verified contact number from the private Firestore Vault."
-        )
-      },
-      confirmButton = {
-        Button(
-          onClick = {
-            val mode = pendingPaymentMode
-            pendingPaymentMode = null
-            if (mode == "PASS") onActivatePass()
-            else onUnlockSingle()
-          },
-          colors = ButtonDefaults.buttonColors(containerColor = BrokerBlue),
-        ) {
-          Text(if (isPass) "Confirm ₹999" else "Confirm ₹1000")
+  pendingPaymentPurpose?.let { purpose ->
+    UpiPaymentDialog(
+      purpose = purpose,
+      isSubmitting = contactLoading,
+      onDismiss = { pendingPaymentPurpose = null },
+      onConfirmPayment = { ref ->
+        val selected = pendingPaymentPurpose
+        pendingPaymentPurpose = null
+        if (selected == PaymentPurpose.EXTRA_CONTACTS_499) {
+          onBuyExtraContacts499(ref)
+        } else {
+          onBuyBuyerPass999(ref)
         }
-      },
-      dismissButton = {
-        TextButton(onClick = { pendingPaymentMode = null }) { Text("Cancel") }
       },
     )
   }
 
   val loadedProperty = (propertyState as? UiState.Success)?.data
+  if (showStatusDialog && loadedProperty != null) {
+    PropertyStatusPickerDialog(
+      property = loadedProperty,
+      onDismiss = { showStatusDialog = false },
+      onSelectStatus = { newStatus ->
+        showStatusDialog = false
+        onUpdateListingStatus(newStatus)
+      },
+    )
+  }
   val isOwner = loadedProperty?.ownerId == currentUserId
+  val shareChooserTitle = stringResource(R.string.share_listing_chooser_title)
+  val shareListing: (PropertyListing) -> Unit = { prop ->
+    val shareBody = buildPropertyShareText(prop)
+    val sendIntent =
+      Intent(Intent.ACTION_SEND).apply {
+        type = "text/plain"
+        putExtra(Intent.EXTRA_SUBJECT, "${prop.title} — ${PropertyFormatters.formatInrPrice(prop.price, prop.listingType)}")
+        putExtra(Intent.EXTRA_TEXT, shareBody)
+      }
+    runCatching {
+      context.startActivity(Intent.createChooser(sendIntent, shareChooserTitle))
+    }
+  }
 
   Scaffold(
     containerColor = MaterialTheme.colorScheme.background,
@@ -224,6 +261,17 @@ fun PropertyDetailContent(
           }
         },
         actions = {
+          if (loadedProperty != null) {
+            IconButton(
+              onClick = { shareListing(loadedProperty) },
+              modifier = Modifier.testTag("detail_share_icon_button"),
+            ) {
+              Icon(
+                imageVector = Icons.Filled.Share,
+                contentDescription = stringResource(R.string.share_listing),
+              )
+            }
+          }
           IconButton(
             onClick = onToggleFavorite,
             modifier = Modifier.testTag("detail_favorite_heart"),
@@ -299,17 +347,115 @@ fun PropertyDetailContent(
                 ) {
                   itemsIndexed(
                     items = photos,
-                    key = { index, key -> "${index}_$key" },
+                    key = { index, key -> "${index}_${key.hashCode()}" },
                     contentType = { _, _ -> "detail_photo" },
-                  ) { _, key ->
-                    PropertyPhotoImage(
-                      photoKey = key,
-                      contentDescription = property.title,
+                  ) { index, key ->
+                    Box(
                       modifier =
                         Modifier.width(280.dp)
                           .height(200.dp)
-                          .clip(RoundedCornerShape(10.dp)),
-                    )
+                          .clip(RoundedCornerShape(10.dp))
+                          .clickable { viewerPhotoIndex = index }
+                          .testTag("detail_photo_item_$index"),
+                    ) {
+                      PropertyPhotoImage(
+                        photoKey = key,
+                        contentDescription = "${property.title} photo ${index + 1}",
+                        modifier = Modifier.fillMaxSize(),
+                      )
+                      Surface(
+                        color = Color.Black.copy(alpha = 0.58f),
+                        shape = RoundedCornerShape(999.dp),
+                        modifier = Modifier.align(Alignment.BottomEnd).padding(8.dp),
+                      ) {
+                        Text(
+                          text = "${index + 1} / ${photos.size}",
+                          color = Color.White,
+                          fontSize = 11.sp,
+                          fontWeight = FontWeight.SemiBold,
+                          modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+                        )
+                      }
+                    }
+                  }
+                }
+              }
+
+              if (property.hasVideo) {
+                Surface(
+                  color = BrokerDeepPurple.copy(alpha = 0.10f),
+                  shape = RoundedCornerShape(12.dp),
+                  border = BorderStroke(1.dp, BrokerDeepPurple.copy(alpha = 0.3f)),
+                  modifier =
+                    Modifier.fillMaxWidth()
+                      .padding(horizontal = 16.dp)
+                      .clip(RoundedCornerShape(12.dp))
+                      .clickable(enabled = !videoLoading) { onWatchVideo(property) }
+                      .testTag("detail_watch_video_card"),
+                ) {
+                  Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 12.dp),
+                  ) {
+                    Row(
+                      verticalAlignment = Alignment.CenterVertically,
+                      horizontalArrangement = Arrangement.spacedBy(10.dp),
+                      modifier = Modifier.weight(1f),
+                    ) {
+                      Icon(
+                        imageVector = Icons.Filled.PlayCircleFilled,
+                        contentDescription = null,
+                        tint = BrokerDeepPurple,
+                        modifier = Modifier.size(34.dp),
+                      )
+                      Column {
+                        Text(
+                          text = stringResource(R.string.property_walkthrough_title),
+                          fontWeight = FontWeight.Bold,
+                          fontSize = 14.sp,
+                          color = BrokerIndigo,
+                        )
+                        Text(
+                          text =
+                            if (videoLoading) stringResource(R.string.loading_video)
+                            else stringResource(R.string.watch_walkthrough_video),
+                          fontSize = 12.sp,
+                          color = BrokerDeepPurple,
+                        )
+                      }
+                    }
+                    if (videoLoading) {
+                      CircularProgressIndicator(
+                        color = BrokerDeepPurple,
+                        strokeWidth = 2.dp,
+                        modifier = Modifier.size(22.dp),
+                      )
+                    } else {
+                      Surface(
+                        color = BrokerDeepPurple,
+                        shape = RoundedCornerShape(999.dp),
+                      ) {
+                        Row(
+                          verticalAlignment = Alignment.CenterVertically,
+                          modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                        ) {
+                          Icon(
+                            imageVector = Icons.Filled.PlayArrow,
+                            contentDescription = null,
+                            tint = Color.White,
+                            modifier = Modifier.size(16.dp),
+                          )
+                          Spacer(Modifier.width(3.dp))
+                          Text(
+                            text = "Play",
+                            color = Color.White,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Bold,
+                          )
+                        }
+                      }
+                    }
                   }
                 }
               }
@@ -556,42 +702,67 @@ fun PropertyDetailContent(
                       }
                     }
 
+                    val fullAddressText =
+                      remember(property.location, property.city, property.state, property.pinCode) {
+                        PropertyFormatters.formatFullLocation(property)
+                      }
                     Row(
                       verticalAlignment = Alignment.CenterVertically,
                       horizontalArrangement = Arrangement.SpaceBetween,
                       modifier = Modifier.fillMaxWidth(),
                     ) {
                       Text(
-                        text = "Location: ${property.location}",
+                        text = "Location: $fullAddressText",
                         fontSize = 15.sp,
                         color = MaterialTheme.colorScheme.onSurface,
                         modifier = Modifier.weight(1f),
                       )
-                      TextButton(
-                        onClick = {
-                          val geo = LocationResolver.resolveCoordinates(property)
-                          val label = Uri.encode("${property.title} (${property.location})")
-                          val uri =
-                            Uri.parse("geo:${geo.latitude},${geo.longitude}?q=${geo.latitude},${geo.longitude}($label)")
-                          runCatching {
-                            context.startActivity(Intent(Intent.ACTION_VIEW, uri))
-                          }
-                        },
-                        modifier = Modifier.testTag("detail_open_map_button"),
-                      ) {
-                        Icon(
-                          imageVector = Icons.Filled.LocationOn,
-                          contentDescription = null,
-                          tint = BrokerBlue,
-                          modifier = Modifier.size(16.dp),
-                        )
-                        Spacer(Modifier.width(4.dp))
-                        Text(
-                          text = "View Map",
-                          color = BrokerBlue,
-                          fontWeight = FontWeight.SemiBold,
-                          fontSize = 13.sp,
-                        )
+                      if (hasMapAccess) {
+                        TextButton(
+                          onClick = {
+                            val geo = LocationResolver.resolveCoordinates(property)
+                            val label = Uri.encode("${property.title} ($fullAddressText)")
+                            val uri =
+                              Uri.parse("geo:${geo.latitude},${geo.longitude}?q=${geo.latitude},${geo.longitude}($label)")
+                            runCatching {
+                              context.startActivity(Intent(Intent.ACTION_VIEW, uri))
+                            }
+                          },
+                          modifier = Modifier.testTag("detail_open_map_button"),
+                        ) {
+                          Icon(
+                            imageVector = Icons.Filled.LocationOn,
+                            contentDescription = null,
+                            tint = BrokerBlue,
+                            modifier = Modifier.size(16.dp),
+                          )
+                          Spacer(Modifier.width(4.dp))
+                          Text(
+                            text = "View Map",
+                            color = BrokerBlue,
+                            fontWeight = FontWeight.SemiBold,
+                            fontSize = 13.sp,
+                          )
+                        }
+                      } else {
+                        TextButton(
+                          onClick = { pendingPaymentPurpose = PaymentPurpose.BUYER_PASS_999 },
+                          modifier = Modifier.testTag("detail_locked_map_button"),
+                        ) {
+                          Icon(
+                            imageVector = Icons.Filled.Lock,
+                            contentDescription = null,
+                            tint = BrokerPurple,
+                            modifier = Modifier.size(15.dp),
+                          )
+                          Spacer(Modifier.width(4.dp))
+                          Text(
+                            text = "Map Locked",
+                            color = BrokerPurple,
+                            fontWeight = FontWeight.SemiBold,
+                            fontSize = 12.5.sp,
+                          )
+                        }
                       }
                     }
                     Text(
@@ -599,22 +770,6 @@ fun PropertyDetailContent(
                       fontSize = 14.sp,
                       color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
-                    if (property.hasVideo) {
-                      Row(verticalAlignment = Alignment.CenterVertically) {
-                        Icon(
-                          imageVector = Icons.Filled.Videocam,
-                          contentDescription = null,
-                          tint = BrokerDeepPurple,
-                          modifier = Modifier.size(16.dp),
-                        )
-                        Spacer(Modifier.width(6.dp))
-                        Text(
-                          text = "Property walkthrough video attached",
-                          fontSize = 13.sp,
-                          color = BrokerDeepPurple,
-                        )
-                      }
-                    }
                     if (property.description.isNotBlank()) {
                       Spacer(Modifier.height(4.dp))
                       Text(
@@ -626,20 +781,77 @@ fun PropertyDetailContent(
                   }
                 }
 
-                // Protected Contact Card (Split-Collection PII Vault)
+                // Owner Status Management Card (Mark Sold / Rented / Heavy Deposit Done / Closed)
+                if (isOwner) {
+                  val currentStatus = ListingStatus.fromRaw(property.status)
+                  val statusColor = statusAccentColor(currentStatus)
+                  Card(
+                    shape = RoundedCornerShape(12.dp),
+                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                    elevation = CardDefaults.cardElevation(defaultElevation = 2.dp),
+                    modifier = Modifier.fillMaxWidth().testTag("detail_owner_status_card"),
+                  ) {
+                    Row(
+                      verticalAlignment = Alignment.CenterVertically,
+                      horizontalArrangement = Arrangement.SpaceBetween,
+                      modifier = Modifier.fillMaxWidth().padding(14.dp),
+                    ) {
+                      Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        Text(
+                          text = "Your Listing Status",
+                          style = MaterialTheme.typography.labelMedium,
+                          color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                        Text(
+                          text = currentStatus.label,
+                          fontSize = 16.sp,
+                          fontWeight = FontWeight.Bold,
+                          color = statusColor,
+                        )
+                      }
+                      OutlinedButton(
+                        onClick = { showStatusDialog = true },
+                        shape = RoundedCornerShape(10.dp),
+                        border = BorderStroke(1.dp, BrokerIndigo.copy(alpha = 0.45f)),
+                        modifier = Modifier.height(48.dp).testTag("detail_mark_status_button"),
+                      ) {
+                        Icon(
+                          imageVector = Icons.Filled.EditNote,
+                          contentDescription = null,
+                          tint = BrokerIndigo,
+                          modifier = Modifier.size(18.dp),
+                        )
+                        Spacer(Modifier.width(6.dp))
+                        Text("Mark Sold / Rented", color = BrokerIndigo, fontWeight = FontWeight.Bold)
+                      }
+                    }
+                  }
+                }
+
+                // Protected Contact Card (Split-Collection PII Vault + Monthly 10-Contact Limit)
                 ContactSectionCard(
                   unlocked = hasContactAccess,
                   contact = protectedContact,
+                  membership = membership,
                   isLoading = contactLoading,
-                  onPaySingle = { pendingPaymentMode = "SINGLE" },
-                  onGetPremium = { pendingPaymentMode = "PASS" },
+                  onRevealWithPass = onRevealContactWithPass,
+                  onBuyBuyerPass999 = { pendingPaymentPurpose = PaymentPurpose.BUYER_PASS_999 },
+                  onBuyExtraContacts499 = { pendingPaymentPurpose = PaymentPurpose.EXTRA_CONTACTS_499 },
                   onCall = { phone ->
-                    runCatching { context.startActivity(Intent(Intent.ACTION_DIAL, Uri.parse("tel:$phone"))) }
+                    val dialable =
+                      phone.trim().filterIndexed { idx, ch -> ch.isDigit() || (ch == '+' && idx == 0) }
+                    if (dialable.count { it.isDigit() } >= 7) {
+                      runCatching {
+                        context.startActivity(Intent(Intent.ACTION_DIAL, Uri.parse("tel:$dialable")))
+                      }
+                    }
                   },
                   onWhatsApp = { phone ->
                     val digits = phone.filter { it.isDigit() }
-                    runCatching {
-                      context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("https://wa.me/$digits")))
+                    if (digits.length >= 7) {
+                      runCatching {
+                        context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("https://wa.me/$digits")))
+                      }
                     }
                   },
                 )
@@ -658,6 +870,23 @@ fun PropertyDetailContent(
                   Icon(Icons.AutoMirrored.Filled.Chat, contentDescription = null)
                   Spacer(Modifier.width(8.dp))
                   Text("Chat with Owner", fontSize = 16.sp, fontWeight = FontWeight.Bold)
+                }
+
+                OutlinedButton(
+                  onClick = { shareListing(property) },
+                  shape = MaterialTheme.shapes.small,
+                  border = BorderStroke(1.2.dp, BrokerIndigo.copy(alpha = 0.45f)),
+                  colors = ButtonDefaults.outlinedButtonColors(contentColor = BrokerIndigo),
+                  modifier =
+                    Modifier.fillMaxWidth().height(50.dp).testTag("share_listing_button"),
+                ) {
+                  Icon(Icons.Filled.Share, contentDescription = null, modifier = Modifier.size(18.dp))
+                  Spacer(Modifier.width(8.dp))
+                  Text(
+                    text = stringResource(R.string.share_listing),
+                    fontSize = 15.sp,
+                    fontWeight = FontWeight.Bold,
+                  )
                 }
 
                 // RERA & Platform Disclaimer Card
@@ -727,18 +956,43 @@ fun PropertyDetailContent(
       }
     }
   }
+
+  val activePhotoIdx = viewerPhotoIndex
+  if (activePhotoIdx != null && loadedProperty != null && loadedProperty.photoKeys.isNotEmpty()) {
+    FullScreenPhotoGalleryDialog(
+      photoKeys = loadedProperty.photoKeys,
+      initialIndex = activePhotoIdx,
+      title = loadedProperty.title,
+      onDismiss = { viewerPhotoIndex = null },
+    )
+  }
+
+  if (playableVideoUri != null && loadedProperty != null) {
+    WalkthroughVideoPlayerDialog(
+      videoUri = playableVideoUri,
+      title = loadedProperty.title,
+      onDismiss = onDismissVideo,
+    )
+  }
 }
 
 @Composable
 private fun ContactSectionCard(
   unlocked: Boolean,
   contact: PropertyContact?,
+  membership: PremiumMembership?,
   isLoading: Boolean,
-  onPaySingle: () -> Unit,
-  onGetPremium: () -> Unit,
+  onRevealWithPass: () -> Unit,
+  onBuyBuyerPass999: () -> Unit,
+  onBuyExtraContacts499: () -> Unit,
   onCall: (String) -> Unit,
   onWhatsApp: (String) -> Unit,
 ) {
+  val hasActiveBuyerPass = membership?.isBuyerPassActive() == true
+  val quotaLimit = membership?.effectiveQuotaLimit() ?: 10L
+  val contactsUsed = membership?.contactsUsed ?: 0L
+  val remainingContacts = membership?.remainingContacts() ?: 0L
+
   Card(
     shape = RoundedCornerShape(10.dp),
     colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
@@ -758,7 +1012,7 @@ private fun ContactSectionCard(
         )
         Spacer(Modifier.width(8.dp))
         Text(
-          text = if (unlocked) "Owner Contact Unlocked" else "Owner Contact Locked",
+          text = if (unlocked) "Owner Contact Unlocked" else "Owner Contact & Map Hidden",
           fontSize = 16.sp,
           fontWeight = FontWeight.Bold,
           color = if (unlocked) BrokerGreen else BrokerIndigo,
@@ -808,29 +1062,105 @@ private fun ContactSectionCard(
           modifier = Modifier.fillMaxWidth(),
         ) {
           Text(
-            text = "+91 •••••• •••  (Secured in Firestore Vault)",
+            text = "+91 •••••• •••  (Hidden until unlocked with 1-Month Buyer Pass)",
             style = MaterialTheme.typography.bodyMedium,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
             modifier = Modifier.padding(12.dp),
           )
         }
-        Button(
-          onClick = onPaySingle,
-          shape = MaterialTheme.shapes.small,
-          colors = ButtonDefaults.buttonColors(containerColor = BrokerBlue),
-          modifier = Modifier.fillMaxWidth().height(50.dp).testTag("unlock_contact_button"),
-        ) {
-          Text("Pay ₹1000 to Unlock Contact", fontWeight = FontWeight.Bold)
-        }
-        Button(
-          onClick = onGetPremium,
-          shape = MaterialTheme.shapes.small,
-          colors = ButtonDefaults.buttonColors(containerColor = BrokerPurple),
-          modifier = Modifier.fillMaxWidth().height(50.dp).testTag("activate_pass_button"),
-        ) {
-          Text("Get 7-Day Premium (₹999)", fontWeight = FontWeight.Bold)
+
+        when {
+          hasActiveBuyerPass && remainingContacts > 0L -> {
+            Text(
+              text = "Active 1-Month Pass: $contactsUsed / $quotaLimit owner contacts used ($remainingContacts left this month).",
+              style = MaterialTheme.typography.bodySmall,
+              color = BrokerGreen,
+              fontWeight = FontWeight.SemiBold,
+            )
+            Button(
+              onClick = onRevealWithPass,
+              shape = MaterialTheme.shapes.small,
+              colors = ButtonDefaults.buttonColors(containerColor = BrokerBlue),
+              modifier = Modifier.fillMaxWidth().height(50.dp).testTag("reveal_contact_with_pass_button"),
+            ) {
+              Text("Reveal Owner Contact (1 of $remainingContacts left)", fontWeight = FontWeight.Bold)
+            }
+          }
+          hasActiveBuyerPass && remainingContacts <= 0L -> {
+            Text(
+              text = "Monthly limit reached ($contactsUsed/$quotaLimit owner contacts used this month). Pay ₹499 via UPI to unlock +10 more owner contacts.",
+              style = MaterialTheme.typography.bodySmall,
+              color = BrokerRed,
+              fontWeight = FontWeight.SemiBold,
+            )
+            Button(
+              onClick = onBuyExtraContacts499,
+              shape = MaterialTheme.shapes.small,
+              colors = ButtonDefaults.buttonColors(containerColor = BrokerPurple),
+              modifier = Modifier.fillMaxWidth().height(52.dp).testTag("buy_extra_contacts_499_button"),
+            ) {
+              Text("Pay ₹499 for +10 Extra Contacts", fontWeight = FontWeight.Bold)
+            }
+          }
+          else -> {
+            Text(
+              text = "Buy the ₹999 1-Month Buyer Pass to unlock Map Showing and up to 10 verified owner contacts for 30 days.",
+              style = MaterialTheme.typography.bodySmall,
+              color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            Button(
+              onClick = onBuyBuyerPass999,
+              shape = MaterialTheme.shapes.small,
+              colors = ButtonDefaults.buttonColors(containerColor = BrokerPurple),
+              modifier = Modifier.fillMaxWidth().height(52.dp).testTag("activate_pass_button"),
+            ) {
+              Text("Buy 1-Month Buyer Pass (₹999)", fontWeight = FontWeight.Bold)
+            }
+          }
         }
       }
     }
   }
 }
+
+private fun buildPropertyShareText(property: PropertyListing): String {
+  val listingLabel = ListingType.fromRaw(property.listingType).label
+  val categoryLabel = PropertyCategory.fromRaw(property.propertyCategory).label
+  val formattedPrice = PropertyFormatters.formatInrPrice(property.price, property.listingType)
+  val appUrl = "https://play.google.com/store/apps/details?id=${BuildConfig.APPLICATION_ID}"
+
+  val specs = buildList {
+    add(categoryLabel)
+    if (property.bedrooms > 0L) add("${property.bedrooms} BHK")
+    if (property.areaSqFt > 0L) add(PropertyFormatters.formatAreaSqFt(property.areaSqFt))
+    if (property.floor.isNotBlank()) add("Floor: ${property.floor}")
+    if (property.listingType == ListingType.RENT.name && property.depositAmount > 0L) {
+      add("Deposit: ${PropertyFormatters.formatFullInr(property.depositAmount)}")
+    }
+    if (property.listingType == ListingType.HEAVY_DEPOSIT.name && property.monthlyRent > 0L) {
+      add("Rent: ${PropertyFormatters.formatFullInr(property.monthlyRent)}/mo")
+    }
+    if (property.buildingAge.isNotBlank()) add("Age: ${property.buildingAge}")
+    property.hasLift?.let { add(if (it) "Lift: Yes" else "Lift: No") }
+  }
+
+  val fullLoc = PropertyFormatters.formatFullLocation(property)
+  val lines = buildList {
+    add("${property.title} ($listingLabel)")
+    add("Price: $formattedPrice")
+    if (fullLoc.isNotBlank()) add("Location: $fullLoc")
+    if (specs.isNotEmpty()) add("Details: ${specs.joinToString(" • ")}")
+    val cleanDesc = property.description.trim()
+    if (cleanDesc.isNotEmpty()) {
+      val excerpt = if (cleanDesc.length > 180) "${cleanDesc.take(177)}..." else cleanDesc
+      add("")
+      add(excerpt)
+    }
+    add("")
+    add("View on Property Broker App:")
+    add(appUrl)
+  }
+
+  return lines.joinToString("\n")
+}
+

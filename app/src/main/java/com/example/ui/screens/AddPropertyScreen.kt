@@ -1,11 +1,18 @@
 package com.example.ui.screens
 
+import android.content.ClipboardManager
 import android.content.Context
 import android.net.Uri
 import android.provider.OpenableColumns
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -32,13 +39,20 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.ContentPaste
 import androidx.compose.material.icons.filled.Elevator
+import androidx.compose.material.icons.filled.KeyboardArrowDown
+import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.material.icons.filled.LocationOn
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.Map
 import androidx.compose.material.icons.filled.PermMedia
+import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Videocam
 import androidx.compose.material.icons.filled.WorkspacePremium
 import androidx.compose.material3.Button
@@ -58,9 +72,12 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
@@ -70,6 +87,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
@@ -81,15 +99,24 @@ import androidx.compose.ui.unit.sp
 import com.example.R
 import com.example.data.GeoPoint
 import com.example.data.LocationResolver
+import com.example.data.PaymentPurpose
+import com.example.data.PinCodeLookupService
+import com.example.data.PremiumSchedule
+import com.example.data.PropertyMediaEncoder
+import com.example.data.UpiPaymentHelper
 import com.example.data.model.ListingType
 import com.example.data.model.PropertyCategory
+import com.example.data.model.PropertyFormatters
 import com.example.data.model.PropertyMediaLimits
 import com.example.ui.components.MapLocationPickerDialog
 import com.example.ui.components.PropertyPhotoImage
+import com.example.ui.components.UpiPaymentDialog
 import com.example.ui.theme.BrokerBlue
 import com.example.ui.theme.BrokerDeepPurple
 import com.example.ui.theme.BrokerGreen
 import com.example.ui.theme.BrokerIndigo
+import com.example.ui.theme.BrokerTeal
+import com.example.ui.viewmodel.SmartParseUiState
 import kotlinx.coroutines.launch
 import java.util.Locale
 
@@ -107,6 +134,11 @@ fun AddPropertyScreen(
   defaultEmail: String,
   isSubmitting: Boolean,
   requiresPremiumGate: Boolean = false,
+  expandAiSmartPaste: Boolean = false,
+  smartParseState: SmartParseUiState = SmartParseUiState.Idle,
+  onParseSmartText: (rawText: String, currentType: ListingType) -> Unit = { _, _ -> },
+  onResetSmartParse: () -> Unit = {},
+  onPayListingFee: (referenceCode: String, onPaidSuccess: () -> Unit) -> Unit = { _, _ -> },
   onOpenPremium: () -> Unit = {},
   onBack: () -> Unit,
   onSubmit: (
@@ -132,11 +164,21 @@ fun AddPropertyScreen(
     monthlyRent: Long?,
     buildingAge: String,
     hasLift: Boolean,
+    pinCode: String,
+    city: String,
+    state: String,
+    videoChunks: List<String>,
+    videoMimeType: String,
   ) -> Unit,
 ) {
   val context = LocalContext.current
   val scope = rememberCoroutineScope()
-  var isResolvingLocation by remember { mutableStateOf(false) }
+  var isPreparingSubmission by remember { mutableStateOf(false) }
+
+  var activeListingType by remember(listingType) { mutableStateOf(listingType) }
+  var aiPanelExpanded by remember(expandAiSmartPaste) { mutableStateOf(expandAiSmartPaste) }
+  var rawPasteText by remember { mutableStateOf("") }
+  var aiFillSuccessBanner by remember { mutableStateOf<String?>(null) }
 
   var title by remember { mutableStateOf("") }
   var description by remember { mutableStateOf("") }
@@ -150,12 +192,60 @@ fun AddPropertyScreen(
   var hasLift by remember { mutableStateOf(false) }
   var selectedCategory by remember { mutableStateOf(PropertyCategory.APARTMENT) }
   var location by remember { mutableStateOf("") }
+  var pinCodeText by remember { mutableStateOf("") }
+  var cityText by remember { mutableStateOf("") }
+  var stateText by remember { mutableStateOf("") }
+  var isLookingUpPin by remember { mutableStateOf(false) }
+  var pinLookupStatus by remember { mutableStateOf<String?>(null) }
+  var pinLookupMatched by remember { mutableStateOf(false) }
   var pickedGeoPoint by remember { mutableStateOf<GeoPoint?>(null) }
   var showMapPicker by remember { mutableStateOf(false) }
   var ownerName by remember { mutableStateOf(defaultOwnerName) }
   var contactPhone by remember { mutableStateOf(defaultPhone) }
   var validationError by remember { mutableStateOf<String?>(null) }
   var mediaNotice by remember { mutableStateOf<String?>(null) }
+  var showSavePaymentDialog by remember { mutableStateOf(false) }
+  val requiredFeeInr = remember(activeListingType) { PremiumSchedule.requiredListingFeeInr(activeListingType) }
+  val listingPaymentPurpose =
+    remember(activeListingType) {
+      if (activeListingType == ListingType.SALE) PaymentPurpose.SALE_LISTING_999
+      else PaymentPurpose.RENT_LISTING_499
+    }
+
+  DisposableEffect(Unit) {
+    onDispose { onResetSmartParse() }
+  }
+
+  LaunchedEffect(smartParseState) {
+    if (smartParseState is SmartParseUiState.Success) {
+      val draft = smartParseState.draft
+      activeListingType = draft.listingType
+      selectedCategory = draft.category
+      if (draft.title.isNotBlank()) title = draft.title
+      if (draft.description.isNotBlank()) description = draft.description
+      if (draft.price != null) priceText = draft.price.toString()
+      if (draft.depositAmount != null) depositText = draft.depositAmount.toString()
+      if (draft.monthlyRent != null) monthlyRentText = draft.monthlyRent.toString()
+      if (draft.areaSqFt != null) areaSqFtText = draft.areaSqFt.toString()
+      if (draft.category.isResidential && draft.bedrooms != null) {
+        bedroomsText = draft.bedrooms.toString()
+      } else if (!draft.category.isResidential) {
+        bedroomsText = ""
+      }
+      if (draft.floor.isNotBlank()) floorText = draft.floor
+      if (draft.buildingAge.isNotBlank()) buildingAgeText = draft.buildingAge
+      if (draft.hasLift != null) hasLift = draft.hasLift
+      if (draft.location.isNotBlank()) location = draft.location
+      if (draft.city.isNotBlank()) cityText = draft.city
+      if (draft.state.isNotBlank()) stateText = draft.state
+      if (draft.pinCode.length == 6) pinCodeText = draft.pinCode
+      if (draft.ownerName.isNotBlank()) ownerName = draft.ownerName
+      if (draft.contactPhone.length >= 7) contactPhone = draft.contactPhone
+      validationError = null
+      aiFillSuccessBanner =
+        "AI sorted & filled ${draft.extractedFieldCount} fields (${draft.listingType.label} • ${draft.category.label}). Review below and tap Save Property!"
+    }
+  }
 
   val selectedPhotos = remember { mutableStateListOf<MediaAttachment>() }
   var selectedVideo by remember { mutableStateOf<MediaAttachment?>(null) }
@@ -166,7 +256,41 @@ fun AddPropertyScreen(
   val usageFraction =
     (currentTotalBytes.toFloat() / PropertyMediaLimits.MAX_TOTAL_BYTES.toFloat()).coerceIn(0f, 1f)
 
-  // Single Unified Media Picker (Photos + Video together, min 1 photo, max 10 photos, 8 MB total)
+  LaunchedEffect(pinCodeText) {
+    val cleanPin = pinCodeText.trim()
+    if (cleanPin.length < 6) {
+      isLookingUpPin = false
+      pinLookupMatched = false
+      pinLookupStatus = null
+      return@LaunchedEffect
+    }
+    if (!PinCodeLookupService.isValidIndianPinCode(cleanPin)) {
+      isLookingUpPin = false
+      pinLookupMatched = false
+      pinLookupStatus = "Enter a valid 6-digit Indian Pin Code."
+      return@LaunchedEffect
+    }
+    isLookingUpPin = true
+    pinLookupMatched = false
+    pinLookupStatus = null
+    val result = PinCodeLookupService.lookup(context, cleanPin)
+    isLookingUpPin = false
+    if (result != null) {
+      if (result.city.isNotBlank()) cityText = result.city.take(80)
+      if (result.state.isNotBlank()) stateText = result.state.take(80)
+      pinLookupMatched = true
+      pinLookupStatus =
+        listOf(result.locality, result.city, result.state)
+          .filter { it.isNotBlank() }
+          .distinct()
+          .joinToString(", ")
+    } else {
+      pinLookupMatched = false
+      pinLookupStatus = "Pin code not found — you can enter City & State manually."
+    }
+  }
+
+  // Single Unified Media Picker (Photos + Video together, 0–5 photos optional, 8 MB total)
   val unifiedMediaPicker =
     rememberLauncherForActivityResult(
       contract = ActivityResultContracts.PickMultipleVisualMedia(PropertyMediaLimits.MAX_PHOTOS + 1),
@@ -185,7 +309,9 @@ fun AddPropertyScreen(
           if (isVideo) {
             val previousVideoBytes = selectedVideo?.sizeBytes ?: 0L
             val candidateBytes = (runningBytes - previousVideoBytes) + itemBytes
-            if (candidateBytes <= PropertyMediaLimits.MAX_TOTAL_BYTES) {
+            if (itemBytes <= PropertyMediaEncoder.MAX_CLOUD_VIDEO_RAW_BYTES &&
+              candidateBytes <= PropertyMediaLimits.MAX_TOTAL_BYTES
+            ) {
               selectedVideo = MediaAttachment(uri.toString(), itemBytes)
               runningBytes = candidateBytes
             } else {
@@ -212,11 +338,11 @@ fun AddPropertyScreen(
         mediaNotice =
           when {
             skippedSizeCount > 0 && skippedCapCount > 0 ->
-              "Skipped $skippedSizeCount file(s) exceeding 8.00 MB limit and $skippedCapCount over the 10-photo cap."
+              "Skipped $skippedSizeCount file(s) exceeding size limit (video max 6 MB / total 8 MB) and $skippedCapCount over the 5-photo cap."
             skippedSizeCount > 0 ->
-              "Skipped $skippedSizeCount file(s) to stay within the 8.00 MB per-property limit."
+              "Skipped $skippedSizeCount file(s) to stay within the 6 MB video / 8.00 MB total limit."
             skippedCapCount > 0 ->
-              "Maximum 10 photos per property; skipped $skippedCapCount extra photo(s)."
+              "Maximum 5 photos per property; skipped $skippedCapCount extra photo(s)."
             else -> null
           }
       },
@@ -229,7 +355,7 @@ fun AddPropertyScreen(
         title = {
           Text(
             text =
-              when (listingType) {
+              when (activeListingType) {
                 ListingType.RENT -> "Add Rental Property"
                 ListingType.HEAVY_DEPOSIT -> "Add Heavy Deposit Property"
                 ListingType.SALE -> "Add New Property"
@@ -255,57 +381,6 @@ fun AddPropertyScreen(
       contentAlignment = Alignment.TopCenter,
       modifier = Modifier.fillMaxSize().padding(innerPadding).background(MaterialTheme.colorScheme.background),
     ) {
-      if (requiresPremiumGate) {
-        Column(
-          horizontalAlignment = Alignment.CenterHorizontally,
-          verticalArrangement = Arrangement.Center,
-          modifier =
-            Modifier.widthIn(max = 520.dp)
-              .fillMaxSize()
-              .padding(24.dp)
-              .testTag("add_property_premium_gate"),
-        ) {
-          Surface(
-            color = BrokerDeepPurple.copy(alpha = 0.14f),
-            shape = CircleShape,
-            modifier = Modifier.size(72.dp),
-          ) {
-            Box(contentAlignment = Alignment.Center) {
-              Icon(
-                imageVector = Icons.Filled.WorkspacePremium,
-                contentDescription = null,
-                tint = BrokerDeepPurple,
-                modifier = Modifier.size(38.dp),
-              )
-            }
-          }
-          Spacer(Modifier.height(16.dp))
-          Text(
-            text = "Premium Required to Post Property",
-            fontSize = 21.sp,
-            fontWeight = FontWeight.Bold,
-            color = BrokerIndigo,
-          )
-          Spacer(Modifier.height(8.dp))
-          Text(
-            text =
-              "Activate the 7-Day Premium Pass (₹999) to post Sale, Rent, and Heavy Deposit listings and unlock all verified owner contacts.",
-            style = MaterialTheme.typography.bodyMedium,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-          )
-          Spacer(Modifier.height(20.dp))
-          Button(
-            onClick = onOpenPremium,
-            colors = ButtonDefaults.buttonColors(containerColor = BrokerDeepPurple),
-            shape = RoundedCornerShape(12.dp),
-            modifier = Modifier.fillMaxWidth().height(54.dp).testTag("add_property_activate_premium_button"),
-          ) {
-            Icon(Icons.Filled.WorkspacePremium, contentDescription = null)
-            Spacer(Modifier.width(8.dp))
-            Text("Get 7-Day Premium Pass (₹999)", fontWeight = FontWeight.Bold)
-          }
-        }
-      } else {
       Column(
         verticalArrangement = Arrangement.spacedBy(12.dp),
         modifier =
@@ -315,11 +390,308 @@ fun AddPropertyScreen(
             .padding(20.dp),
       ) {
         Text(
-          text = "Add New Property (${listingType.label})",
+          text = "Add New Property (${activeListingType.label})",
           fontSize = 22.sp,
           fontWeight = FontWeight.Bold,
           color = BrokerIndigo,
         )
+
+        // AI Smart Paste & Auto-Sort Card (WhatsApp / SMS / Any Text -> Auto-Filled Form)
+        val isAiParsing = smartParseState is SmartParseUiState.Parsing
+        Card(
+          shape = RoundedCornerShape(16.dp),
+          border = BorderStroke(1.dp, BrokerTeal.copy(alpha = 0.45f)),
+          colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+          elevation = CardDefaults.cardElevation(defaultElevation = 3.dp),
+          modifier = Modifier.fillMaxWidth().testTag("ai_smart_paste_card"),
+        ) {
+          Column(modifier = Modifier.fillMaxWidth()) {
+            Row(
+              verticalAlignment = Alignment.CenterVertically,
+              horizontalArrangement = Arrangement.spacedBy(12.dp),
+              modifier =
+                Modifier.fillMaxWidth()
+                  .background(
+                    Brush.linearGradient(
+                      colors = listOf(BrokerIndigo, BrokerTeal),
+                    )
+                  )
+                  .clickable { aiPanelExpanded = !aiPanelExpanded }
+                  .padding(horizontal = 14.dp, vertical = 12.dp)
+                  .testTag("ai_smart_paste_header"),
+            ) {
+              Surface(
+                color = Color.White.copy(alpha = 0.2f),
+                shape = CircleShape,
+                modifier = Modifier.size(38.dp),
+              ) {
+                Box(contentAlignment = Alignment.Center) {
+                  Icon(
+                    imageVector = Icons.Filled.AutoAwesome,
+                    contentDescription = null,
+                    tint = Color.White,
+                    modifier = Modifier.size(20.dp),
+                  )
+                }
+              }
+              Column(modifier = Modifier.weight(1f)) {
+                Text(
+                  text = stringResource(R.string.ai_smart_paste_title),
+                  fontSize = 15.sp,
+                  fontWeight = FontWeight.Bold,
+                  color = Color.White,
+                )
+                Text(
+                  text = stringResource(R.string.ai_smart_paste_subtitle),
+                  fontSize = 11.5.sp,
+                  color = Color.White.copy(alpha = 0.9f),
+                  lineHeight = 15.sp,
+                )
+              }
+              Icon(
+                imageVector =
+                  if (aiPanelExpanded) Icons.Filled.KeyboardArrowUp
+                  else Icons.Filled.KeyboardArrowDown,
+                contentDescription = if (aiPanelExpanded) "Collapse AI paste" else "Expand AI paste",
+                tint = Color.White,
+              )
+            }
+
+            AnimatedVisibility(
+              visible = aiPanelExpanded,
+              enter = expandVertically() + fadeIn(),
+              exit = shrinkVertically() + fadeOut(),
+            ) {
+              Column(
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+                modifier = Modifier.fillMaxWidth().padding(14.dp),
+              ) {
+                OutlinedTextField(
+                  value = rawPasteText,
+                  onValueChange = {
+                    rawPasteText = it.take(3500)
+                    if (aiFillSuccessBanner != null) aiFillSuccessBanner = null
+                  },
+                  placeholder = {
+                    Text(
+                      text = stringResource(R.string.ai_smart_paste_placeholder),
+                      fontSize = 12.5.sp,
+                    )
+                  },
+                  minLines = 3,
+                  maxLines = 6,
+                  enabled = !isAiParsing,
+                  modifier = Modifier.fillMaxWidth().testTag("ai_paste_input"),
+                )
+
+                Row(
+                  horizontalArrangement = Arrangement.spacedBy(8.dp),
+                  verticalAlignment = Alignment.CenterVertically,
+                  modifier = Modifier.fillMaxWidth(),
+                ) {
+                  OutlinedButton(
+                    onClick = {
+                      val clipboard =
+                        context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                      val clip = clipboard?.primaryClip
+                      val clipText =
+                        if (clip != null && clip.itemCount > 0) {
+                          clip.getItemAt(0)?.coerceToText(context)?.toString().orEmpty().trim()
+                        } else {
+                          ""
+                        }
+                      if (clipText.isNotBlank()) {
+                        rawPasteText = clipText.take(3500)
+                        aiFillSuccessBanner = null
+                        onResetSmartParse()
+                      }
+                    },
+                    enabled = !isAiParsing,
+                    shape = RoundedCornerShape(10.dp),
+                    modifier = Modifier.height(48.dp).testTag("ai_paste_clipboard_button"),
+                  ) {
+                    Icon(
+                      imageVector = Icons.Filled.ContentPaste,
+                      contentDescription = null,
+                      tint = BrokerIndigo,
+                      modifier = Modifier.size(18.dp),
+                    )
+                    Spacer(Modifier.width(6.dp))
+                    Text(
+                      text = stringResource(R.string.ai_paste_clipboard),
+                      color = BrokerIndigo,
+                      fontWeight = FontWeight.SemiBold,
+                    )
+                  }
+
+                  Button(
+                    onClick = {
+                      aiFillSuccessBanner = null
+                      onParseSmartText(rawPasteText, activeListingType)
+                    },
+                    enabled = rawPasteText.trim().length >= 5 && !isAiParsing,
+                    colors =
+                      ButtonDefaults.buttonColors(
+                        containerColor = BrokerIndigo,
+                        contentColor = Color.White,
+                      ),
+                    shape = RoundedCornerShape(10.dp),
+                    modifier = Modifier.weight(1f).height(48.dp).testTag("ai_parse_submit_button"),
+                  ) {
+                    if (isAiParsing) {
+                      CircularProgressIndicator(
+                        color = Color.White,
+                        strokeWidth = 2.dp,
+                        modifier = Modifier.size(18.dp),
+                      )
+                      Spacer(Modifier.width(8.dp))
+                      Text(
+                        text = stringResource(R.string.ai_sorting_progress),
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 13.5.sp,
+                      )
+                    } else {
+                      Icon(
+                        imageVector = Icons.Filled.AutoAwesome,
+                        contentDescription = null,
+                        modifier = Modifier.size(18.dp),
+                      )
+                      Spacer(Modifier.width(6.dp))
+                      Text(
+                        text = stringResource(R.string.ai_sort_fill_button),
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 13.5.sp,
+                      )
+                    }
+                  }
+                }
+
+                if (rawPasteText.isNotEmpty() && !isAiParsing) {
+                  Row(
+                    horizontalArrangement = Arrangement.End,
+                    modifier = Modifier.fillMaxWidth(),
+                  ) {
+                    TextButton(
+                      onClick = {
+                        rawPasteText = ""
+                        aiFillSuccessBanner = null
+                        onResetSmartParse()
+                      },
+                      modifier = Modifier.testTag("ai_paste_clear_button"),
+                    ) {
+                      Icon(
+                        imageVector = Icons.Filled.Close,
+                        contentDescription = null,
+                        modifier = Modifier.size(15.dp),
+                      )
+                      Spacer(Modifier.width(4.dp))
+                      Text("Clear pasted text", fontSize = 12.sp)
+                    }
+                  }
+                }
+
+                aiFillSuccessBanner?.let { summary ->
+                  Surface(
+                    color = BrokerGreen.copy(alpha = 0.12f),
+                    shape = RoundedCornerShape(10.dp),
+                    border = BorderStroke(1.dp, BrokerGreen.copy(alpha = 0.4f)),
+                    modifier = Modifier.fillMaxWidth().testTag("ai_parse_success_banner"),
+                  ) {
+                    Row(
+                      verticalAlignment = Alignment.CenterVertically,
+                      horizontalArrangement = Arrangement.spacedBy(8.dp),
+                      modifier = Modifier.padding(10.dp),
+                    ) {
+                      Icon(
+                        imageVector = Icons.Filled.CheckCircle,
+                        contentDescription = null,
+                        tint = BrokerGreen,
+                        modifier = Modifier.size(18.dp),
+                      )
+                      Text(
+                        text = summary,
+                        style = MaterialTheme.typography.bodySmall,
+                        fontWeight = FontWeight.SemiBold,
+                        color = BrokerGreen,
+                      )
+                    }
+                  }
+                }
+
+                if (smartParseState is SmartParseUiState.Error) {
+                  Surface(
+                    color = MaterialTheme.colorScheme.errorContainer,
+                    shape = RoundedCornerShape(10.dp),
+                    modifier = Modifier.fillMaxWidth().testTag("ai_parse_error_banner"),
+                  ) {
+                    Row(
+                      verticalAlignment = Alignment.CenterVertically,
+                      horizontalArrangement = Arrangement.SpaceBetween,
+                      modifier = Modifier.fillMaxWidth().padding(10.dp),
+                    ) {
+                      Text(
+                        text = smartParseState.message,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onErrorContainer,
+                        modifier = Modifier.weight(1f),
+                      )
+                      IconButton(
+                        onClick = { onParseSmartText(rawPasteText, activeListingType) },
+                        modifier = Modifier.size(48.dp).testTag("ai_parse_retry_button"),
+                      ) {
+                        Icon(
+                          imageVector = Icons.Filled.Refresh,
+                          contentDescription = "Retry AI sort",
+                          tint = MaterialTheme.colorScheme.onErrorContainer,
+                        )
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+
+        // Listing Mode selector (Sale / Rent / Heavy Deposit — auto-sorted by AI or selectable manually)
+        Card(
+          shape = MaterialTheme.shapes.medium,
+          colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+          elevation = CardDefaults.cardElevation(defaultElevation = 1.dp),
+          modifier = Modifier.fillMaxWidth().testTag("listing_type_section"),
+        ) {
+          Column(
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+            modifier = Modifier.fillMaxWidth().padding(14.dp),
+          ) {
+            Text(
+              text = "Listing For *",
+              fontSize = 15.sp,
+              fontWeight = FontWeight.Bold,
+              color = BrokerIndigo,
+            )
+            FlowRow(
+              horizontalArrangement = Arrangement.spacedBy(8.dp),
+              verticalArrangement = Arrangement.spacedBy(6.dp),
+              modifier = Modifier.fillMaxWidth(),
+            ) {
+              ListingType.entries.forEach { typeOption ->
+                val isSelected = activeListingType == typeOption
+                FilterChip(
+                  selected = isSelected,
+                  onClick = { activeListingType = typeOption },
+                  label = { Text(typeOption.label) },
+                  colors =
+                    FilterChipDefaults.filterChipColors(
+                      selectedContainerColor = BrokerIndigo,
+                      selectedLabelColor = Color.White,
+                    ),
+                  modifier = Modifier.testTag("listing_type_chip_${typeOption.name.lowercase()}"),
+                )
+              }
+            }
+          }
+        }
 
         // Property Type selector: Apartment, Villa, Shop, Gala, House, Office, Studio, Commercial, Plot
         Card(
@@ -401,7 +773,7 @@ fun AddPropertyScreen(
           onValueChange = { priceText = it.filter(Char::isDigit).take(10) },
           label = {
             Text(
-              when (listingType) {
+              when (activeListingType) {
                 ListingType.RENT -> "Monthly Rent (₹) *"
                 ListingType.HEAVY_DEPOSIT -> "Heavy Deposit Amount (₹) *"
                 ListingType.SALE -> "Price (₹) *"
@@ -410,7 +782,7 @@ fun AddPropertyScreen(
           },
           placeholder = {
             Text(
-              when (listingType) {
+              when (activeListingType) {
                 ListingType.RENT -> "e.g. 35000"
                 ListingType.HEAVY_DEPOSIT -> "e.g. 1500000"
                 ListingType.SALE -> "e.g. 8500000"
@@ -423,7 +795,7 @@ fun AddPropertyScreen(
         )
 
         // Rental: Floor + Deposit | Heavy Deposit: Floor + Monthly Rent
-        if (listingType == ListingType.RENT || listingType == ListingType.HEAVY_DEPOSIT) {
+        if (activeListingType == ListingType.RENT || activeListingType == ListingType.HEAVY_DEPOSIT) {
           Row(
             horizontalArrangement = Arrangement.spacedBy(10.dp),
             modifier = Modifier.fillMaxWidth(),
@@ -437,7 +809,7 @@ fun AddPropertyScreen(
               modifier = Modifier.weight(1f).testTag("input_floor"),
             )
 
-            if (listingType == ListingType.RENT) {
+            if (activeListingType == ListingType.RENT) {
               OutlinedTextField(
                 value = depositText,
                 onValueChange = { depositText = it.filter(Char::isDigit).take(10) },
@@ -613,11 +985,113 @@ fun AddPropertyScreen(
         OutlinedTextField(
           value = location,
           onValueChange = { location = it.take(120) },
-          label = { Text("Location *") },
-          placeholder = { Text("e.g. Andheri West, Mumbai") },
+          label = { Text(stringResource(R.string.field_address_label)) },
+          placeholder = { Text(stringResource(R.string.field_address_placeholder)) },
           singleLine = true,
           modifier = Modifier.fillMaxWidth().testTag("input_location"),
         )
+
+        // Pin Code, City & State (Auto-fetched from Indian Pin Code)
+        OutlinedTextField(
+          value = pinCodeText,
+          onValueChange = { raw ->
+            pinCodeText = raw.filter(Char::isDigit).take(6)
+          },
+          label = { Text(stringResource(R.string.field_pincode_label)) },
+          placeholder = { Text(stringResource(R.string.field_pincode_placeholder)) },
+          keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+          singleLine = true,
+          trailingIcon = {
+            when {
+              isLookingUpPin -> {
+                CircularProgressIndicator(
+                  strokeWidth = 2.dp,
+                  color = BrokerIndigo,
+                  modifier = Modifier.size(18.dp),
+                )
+              }
+              pinLookupMatched -> {
+                Icon(
+                  imageVector = Icons.Filled.Check,
+                  contentDescription = "Pin code verified",
+                  tint = BrokerGreen,
+                  modifier = Modifier.size(20.dp),
+                )
+              }
+              pinCodeText.length == 6 -> {
+                IconButton(
+                  onClick = {
+                    scope.launch {
+                      isLookingUpPin = true
+                      val result = PinCodeLookupService.lookup(context, pinCodeText)
+                      isLookingUpPin = false
+                      if (result != null) {
+                        if (result.city.isNotBlank()) cityText = result.city.take(80)
+                        if (result.state.isNotBlank()) stateText = result.state.take(80)
+                        pinLookupMatched = true
+                        pinLookupStatus =
+                          listOf(result.locality, result.city, result.state)
+                            .filter { it.isNotBlank() }
+                            .distinct()
+                            .joinToString(", ")
+                      } else {
+                        pinLookupMatched = false
+                        pinLookupStatus = "Pin code not found — you can enter City & State manually."
+                      }
+                    }
+                  },
+                ) {
+                  Icon(
+                    imageVector = Icons.Filled.Search,
+                    contentDescription = stringResource(R.string.pincode_lookup_cd),
+                    tint = BrokerIndigo,
+                  )
+                }
+              }
+            }
+          },
+          supportingText =
+            if (isLookingUpPin || pinLookupStatus != null) {
+              {
+                Text(
+                  text =
+                    if (isLookingUpPin) stringResource(R.string.pincode_fetching)
+                    else pinLookupStatus.orEmpty(),
+                  color =
+                    when {
+                      isLookingUpPin -> BrokerIndigo
+                      pinLookupMatched -> BrokerGreen
+                      else -> MaterialTheme.colorScheme.onSurfaceVariant
+                    },
+                )
+              }
+            } else {
+              null
+            },
+          modifier = Modifier.fillMaxWidth().testTag("input_pincode"),
+        )
+
+        Row(
+          horizontalArrangement = Arrangement.spacedBy(10.dp),
+          modifier = Modifier.fillMaxWidth(),
+        ) {
+          OutlinedTextField(
+            value = cityText,
+            onValueChange = { cityText = it.take(80) },
+            label = { Text(stringResource(R.string.field_city_label)) },
+            placeholder = { Text(stringResource(R.string.field_city_placeholder)) },
+            singleLine = true,
+            modifier = Modifier.weight(1f).testTag("input_city"),
+          )
+          OutlinedTextField(
+            value = stateText,
+            onValueChange = { stateText = it.take(80) },
+            label = { Text(stringResource(R.string.field_state_label)) },
+            placeholder = { Text(stringResource(R.string.field_state_placeholder)) },
+            singleLine = true,
+            modifier = Modifier.weight(1f).testTag("input_state"),
+          )
+        }
 
         // Optional Map Location Picker
         Column(
@@ -728,7 +1202,7 @@ fun AddPropertyScreen(
           modifier = Modifier.fillMaxWidth().testTag("input_contact_phone"),
         )
 
-        // Single Unified Media Upload Section (Photos + Video together, min 1 / max 10 photos, 8 MB limit)
+        // Single Unified Media Upload Section (Photos + Video together, 0–5 photos optional, 8 MB limit)
         Card(
           shape = MaterialTheme.shapes.medium,
           colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
@@ -745,7 +1219,7 @@ fun AddPropertyScreen(
               modifier = Modifier.fillMaxWidth(),
             ) {
               Text(
-                text = "Photos & Video *",
+                text = "Photos & Video (Optional)",
                 fontSize = 16.sp,
                 fontWeight = FontWeight.Bold,
                 color = BrokerIndigo,
@@ -795,7 +1269,7 @@ fun AddPropertyScreen(
 
             Text(
               text =
-                "Photos: ${selectedPhotos.size}/10 (min 1) • Video: ${if (selectedVideo != null) "1/1" else "0/1"} • Max 8 MB total",
+                "Photos: ${selectedPhotos.size}/${PropertyMediaLimits.MAX_PHOTOS} (0–${PropertyMediaLimits.MAX_PHOTOS} optional) • Video: ${if (selectedVideo != null) "1/1" else "0/1"} (max 6 MB) • 8 MB total",
               style = MaterialTheme.typography.bodySmall,
               color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
@@ -813,7 +1287,11 @@ fun AddPropertyScreen(
                 horizontalArrangement = Arrangement.spacedBy(10.dp),
                 contentPadding = PaddingValues(vertical = 4.dp),
               ) {
-                itemsIndexed(selectedPhotos) { idx, attachment ->
+                itemsIndexed(
+                  items = selectedPhotos,
+                  key = { _, attachment -> attachment.key },
+                  contentType = { _, _ -> "selected_photo" },
+                ) { idx, attachment ->
                   Box(modifier = Modifier.size(96.dp)) {
                     PropertyPhotoImage(
                       photoKey = attachment.key,
@@ -914,10 +1392,101 @@ fun AddPropertyScreen(
           }
         }
 
+        if (requiresPremiumGate) {
+          Surface(
+            color = BrokerDeepPurple.copy(alpha = 0.09f),
+            shape = RoundedCornerShape(12.dp),
+            border = BorderStroke(1.dp, BrokerDeepPurple.copy(alpha = 0.3f)),
+            modifier = Modifier.fillMaxWidth().testTag("save_property_fee_notice"),
+          ) {
+            Column(
+              verticalArrangement = Arrangement.spacedBy(6.dp),
+              modifier = Modifier.fillMaxWidth().padding(12.dp),
+            ) {
+              Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+              ) {
+                Surface(
+                  color = BrokerDeepPurple.copy(alpha = 0.16f),
+                  shape = CircleShape,
+                  modifier = Modifier.size(30.dp),
+                ) {
+                  Box(contentAlignment = Alignment.Center) {
+                    Icon(
+                      imageVector = Icons.Filled.WorkspacePremium,
+                      contentDescription = null,
+                      tint = BrokerDeepPurple,
+                      modifier = Modifier.size(18.dp),
+                    )
+                  }
+                }
+                Text(
+                  text =
+                    if (activeListingType == ListingType.SALE)
+                      "Compulsory Sale Listing Fee: ₹$requiredFeeInr (UPI)"
+                    else
+                      "Compulsory ${activeListingType.label} Listing Fee: ₹$requiredFeeInr (UPI)",
+                  style = MaterialTheme.typography.titleSmall,
+                  fontWeight = FontWeight.Bold,
+                  color = BrokerIndigo,
+                )
+              }
+              Text(
+                text =
+                  "When you tap Save Property, the live UPI Payment Tracker (${UpiPaymentHelper.MERCHANT_NAME}) will open. Your property will only be saved after UPI confirms payment SUCCESS.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                lineHeight = 18.sp,
+              )
+              OutlinedButton(
+                onClick = onOpenPremium,
+                shape = RoundedCornerShape(10.dp),
+                modifier = Modifier.height(48.dp),
+              ) {
+                Text("View Plans & Pricing", color = BrokerIndigo, fontWeight = FontWeight.SemiBold)
+              }
+            }
+          }
+        }
+
         Spacer(Modifier.height(4.dp))
 
-        Button(
-          onClick = {
+        val validateForm: () -> Boolean = {
+          val cleanTitle = title.trim()
+          val cleanLoc = location.trim()
+          val cleanOwner = ownerName.trim()
+          val cleanPhone = contactPhone.trim()
+          val price = priceText.toLongOrNull() ?: 0L
+          val areaSqFt = areaSqFtText.toLongOrNull() ?: 0L
+          val cleanPinCode = pinCodeText.trim().filter(Char::isDigit).take(6)
+          val photoCount = selectedPhotos.size
+          val totalBytes =
+            selectedPhotos.sumOf { it.sizeBytes } + (selectedVideo?.sizeBytes ?: 0L)
+
+          validationError =
+            when {
+              cleanTitle.length < 3 -> "Please enter a title (at least 3 characters)."
+              price <= 0L -> "Please enter a valid amount in ₹."
+              areaSqFt !in 1L..1_000_000L -> "Please enter a valid area in sq.ft (1 to 10,00,000)."
+              cleanLoc.length < 2 -> "Please enter a valid address."
+              cleanPinCode.isNotEmpty() && !PinCodeLookupService.isValidIndianPinCode(cleanPinCode) ->
+                "Please enter a valid 6-digit Pin Code (or leave blank)."
+              cleanOwner.isEmpty() -> "Please enter owner name."
+              cleanPhone.length < 7 -> "Please enter a valid contact number."
+              photoCount > PropertyMediaLimits.MAX_PHOTOS ->
+                "Maximum ${PropertyMediaLimits.MAX_PHOTOS} photos allowed per property."
+              (selectedVideo?.sizeBytes ?: 0L) > PropertyMediaEncoder.MAX_CLOUD_VIDEO_RAW_BYTES ->
+                "Walkthrough video must be 6.00 MB or smaller."
+              totalBytes > PropertyMediaLimits.MAX_TOTAL_BYTES ->
+                "Combined photos & video exceed the 8.00 MB limit."
+              else -> null
+            }
+          validationError == null
+        }
+
+        val launchPropertySubmission: () -> Unit = {
+          if (!isPreparingSubmission) {
             val cleanTitle = title.trim()
             val cleanLoc = location.trim()
             val cleanOwner = ownerName.trim()
@@ -930,99 +1499,151 @@ fun AddPropertyScreen(
               } else {
                 0L
               }
-            val photoCount = selectedPhotos.size
-            val totalBytes =
-              selectedPhotos.sumOf { it.sizeBytes } + (selectedVideo?.sizeBytes ?: 0L)
-
-            validationError =
-              when {
-                cleanTitle.length < 3 -> "Please enter a title (at least 3 characters)."
-                price <= 0L -> "Please enter a valid amount in ₹."
-                areaSqFt !in 1L..1_000_000L -> "Please enter a valid area in sq.ft (1 to 10,00,000)."
-                cleanLoc.length < 2 -> "Please enter a valid location."
-                cleanOwner.isEmpty() -> "Please enter owner name."
-                cleanPhone.length < 7 -> "Please enter a valid contact number."
-                photoCount < PropertyMediaLimits.MIN_PHOTOS ->
-                  "Please upload at least 1 photo (1–10 photos allowed, 8 MB limit)."
-                photoCount > PropertyMediaLimits.MAX_PHOTOS ->
-                  "Maximum 10 photos allowed per property."
-                totalBytes > PropertyMediaLimits.MAX_TOTAL_BYTES ->
-                  "Combined photos & video exceed the 8.00 MB limit."
-                else -> null
+            val cleanPinCode = pinCodeText.trim().filter(Char::isDigit).take(6)
+            val cleanCity = cityText.trim().take(80)
+            val cleanState = stateText.trim().take(80)
+            val rawPhotoUris = selectedPhotos.map { it.key }
+            val rawVideoUri = selectedVideo?.key ?: ""
+            val descSnapshot = description.trim()
+            val floorSnapshot =
+              if (activeListingType == ListingType.RENT || activeListingType == ListingType.HEAVY_DEPOSIT) {
+                floorText.trim().take(40)
+              } else {
+                ""
               }
+            val depositSnapshot =
+              if (activeListingType == ListingType.RENT) depositText.toLongOrNull() else null
+            val monthlyRentSnapshot =
+              if (activeListingType == ListingType.HEAVY_DEPOSIT) monthlyRentText.toLongOrNull() else null
+            val buildingAgeSnapshot = buildingAgeText.trim().take(40)
+            val hasLiftSnapshot = hasLift
+            val pinnedSnapshot = pickedGeoPoint
+            val geocodeQuery =
+              PropertyFormatters.formatFullLocation(cleanLoc, cleanCity, cleanState, cleanPinCode)
+                .ifBlank { cleanLoc }
 
-            if (validationError == null && !isResolvingLocation) {
-              val photoKeysSnapshot = selectedPhotos.map { it.key }
-              val videoKeySnapshot = selectedVideo?.key ?: ""
-              val descSnapshot = description.trim()
-              val floorSnapshot =
-                if (listingType == ListingType.RENT || listingType == ListingType.HEAVY_DEPOSIT) {
-                  floorText.trim().take(40)
+            scope.launch {
+              isPreparingSubmission = true
+              val encodedPhotos =
+                rawPhotoUris.mapNotNull { rawKey ->
+                  PropertyMediaEncoder.encodePhotoToDataUri(context, rawKey)
+                }
+              val encodedVideo =
+                if (rawVideoUri.isNotBlank()) {
+                  PropertyMediaEncoder.encodeVideoToChunks(context, rawVideoUri)
+                } else {
+                  null
+                }
+              if (rawVideoUri.isNotBlank() && encodedVideo == null) {
+                isPreparingSubmission = false
+                validationError =
+                  "Selected video could not be processed (ensure it is under 6 MB)."
+                return@launch
+              }
+              val geo = pinnedSnapshot ?: LocationResolver.geocodeLocation(context, geocodeQuery)
+              val finalBytes =
+                (encodedPhotos.sumOf { it.length.toLong() } + (encodedVideo?.totalBytes ?: 0L))
+                  .coerceAtMost(PropertyMediaLimits.MAX_TOTAL_BYTES)
+              isPreparingSubmission = false
+              onSubmit(
+                cleanTitle,
+                descSnapshot,
+                price,
+                cleanLoc,
+                cleanOwner,
+                cleanPhone,
+                defaultEmail,
+                true,
+                activeListingType,
+                selectedCategory,
+                bedrooms,
+                areaSqFt,
+                encodedPhotos,
+                if (encodedVideo != null) {
+                  PropertyMediaEncoder.buildFirestoreVideoLabel(
+                    encodedVideo.chunks.size,
+                    encodedVideo.mimeType,
+                  )
                 } else {
                   ""
-                }
-              val depositSnapshot =
-                if (listingType == ListingType.RENT) depositText.toLongOrNull() else null
-              val monthlyRentSnapshot =
-                if (listingType == ListingType.HEAVY_DEPOSIT) monthlyRentText.toLongOrNull() else null
-              val buildingAgeSnapshot = buildingAgeText.trim().take(40)
-              val hasLiftSnapshot = hasLift
-              val pinnedSnapshot = pickedGeoPoint
-              scope.launch {
-                isResolvingLocation = true
-                val geo = pinnedSnapshot ?: LocationResolver.geocodeLocation(context, cleanLoc)
-                isResolvingLocation = false
-                onSubmit(
-                  cleanTitle,
-                  descSnapshot,
-                  price,
-                  cleanLoc,
-                  cleanOwner,
-                  cleanPhone,
-                  defaultEmail,
-                  true,
-                  listingType,
-                  selectedCategory,
-                  bedrooms,
-                  areaSqFt,
-                  photoKeysSnapshot,
-                  videoKeySnapshot,
-                  totalBytes,
-                  geo.latitude,
-                  geo.longitude,
-                  floorSnapshot,
-                  depositSnapshot,
-                  monthlyRentSnapshot,
-                  buildingAgeSnapshot,
-                  hasLiftSnapshot,
-                )
-              }
+                },
+                finalBytes,
+                geo.latitude,
+                geo.longitude,
+                floorSnapshot,
+                depositSnapshot,
+                monthlyRentSnapshot,
+                buildingAgeSnapshot,
+                hasLiftSnapshot,
+                cleanPinCode,
+                cleanCity,
+                cleanState,
+                encodedVideo?.chunks ?: emptyList(),
+                encodedVideo?.mimeType ?: "video/mp4",
+              )
+            }
+          }
+        }
+
+        Button(
+          onClick = {
+            if (!validateForm() || isPreparingSubmission || isSubmitting) return@Button
+            if (requiresPremiumGate) {
+              // Payment required on Save Property: open strict UPI payment tracker; NEVER save unpaid
+              showSavePaymentDialog = true
+            } else {
+              launchPropertySubmission()
             }
           },
-          enabled = !isSubmitting && !isResolvingLocation,
+          enabled = !isSubmitting && !isPreparingSubmission,
           shape = MaterialTheme.shapes.small,
           colors =
             ButtonDefaults.buttonColors(
-              containerColor = BrokerBlue,
+              containerColor = if (requiresPremiumGate) BrokerDeepPurple else BrokerBlue,
               contentColor = Color.White,
             ),
           modifier = Modifier.fillMaxWidth().height(56.dp).testTag("save_property_button"),
         ) {
-          if (isSubmitting || isResolvingLocation) {
+          if (isSubmitting || isPreparingSubmission) {
             CircularProgressIndicator(
               color = Color.White,
               strokeWidth = 2.dp,
               modifier = Modifier.size(22.dp),
             )
             Spacer(Modifier.width(10.dp))
-            Text("Saving Property...", fontSize = 16.sp, fontWeight = FontWeight.Bold)
+            Text(
+              if (isPreparingSubmission) "Preparing Media & Location..." else "Saving Property...",
+              fontSize = 16.sp,
+              fontWeight = FontWeight.Bold,
+            )
           } else {
-            Text("Save Property", fontSize = 18.sp, fontWeight = FontWeight.Bold)
+            Text(
+              text =
+                if (requiresPremiumGate) "Pay ₹$requiredFeeInr & Save Property"
+                else "Save Property",
+              fontSize = 17.sp,
+              fontWeight = FontWeight.Bold,
+            )
           }
         }
 
         Spacer(Modifier.height(16.dp))
-      }
+
+        if (showSavePaymentDialog) {
+          UpiPaymentDialog(
+            purpose = listingPaymentPurpose,
+            isSubmitting = isSubmitting || isPreparingSubmission,
+            actionDescription =
+              "Complete verified ₹$requiredFeeInr UPI payment to save & publish your ${activeListingType.label} property. Unpaid or cancelled properties are NOT saved.",
+            onDismiss = { showSavePaymentDialog = false },
+            onConfirmPayment = { verifiedRef ->
+              onPayListingFee(verifiedRef) {
+                showSavePaymentDialog = false
+                launchPropertySubmission()
+              }
+            },
+          )
+        }
       }
     }
   }

@@ -33,3 +33,15 @@
 -keepclassmembers class kotlinx.coroutines.** {
     volatile <fields>;
 }
+
+# Keep Firebase App Check provider factories and Coil image loader hooks for Play release builds
+-keep class com.google.firebase.appcheck.** { *; }
+-keep class coil.util.** { *; }
+
+# Strip verbose, debug, and info log calls in release builds for security, smoothness, and smaller DEX
+-assumenosideeffects class android.util.Log {
+    public static boolean isLoggable(java.lang.String, int);
+    public static int v(...);
+    public static int d(...);
+    public static int i(...);
+}

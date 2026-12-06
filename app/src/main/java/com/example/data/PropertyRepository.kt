@@ -1,6 +1,7 @@
 package com.example.data
 
 import android.content.Context
+import com.example.BuildConfig
 import com.example.R
 import com.example.data.model.ContactUnlock
 import com.example.data.model.FavoriteRef
@@ -11,7 +12,10 @@ import com.example.data.model.PremiumMembership
 import com.example.data.model.PropertyCategory
 import com.example.data.model.PropertyContact
 import com.example.data.model.PropertyListing
+import com.example.data.model.PropertyMediaChunk
 import com.example.data.model.PropertyMediaLimits
+import com.example.data.model.ReferralCodeInfo
+import com.example.data.model.ReferralInstallRecord
 import com.example.data.model.UserProfile
 import com.example.data.model.UserRole
 import com.google.firebase.Firebase
@@ -50,41 +54,307 @@ class PropertyRepository(
   suspend fun ensureUserProfile(
     user: FirebaseUser,
     preferredDisplayName: String? = null,
-  ): Result<Unit> {
+    pendingReferralCode: String? = null,
+    preferredCity: String? = null,
+    preferredState: String? = null,
+    preferredPinCode: String? = null,
+    appVersion: String = BuildConfig.VERSION_NAME,
+    appVersionCode: Long = BuildConfig.VERSION_CODE.toLong(),
+  ): Result<String?> {
     val uid = user.uid
     val path = "users/$uid"
     return try {
       val docRef = db.collection("users").document(uid)
       val existingSnap = docRef.get().await()
+      if (existingSnap.exists() && existingSnap.getBoolean("isSuspended") == true) {
+        return Result.success(null)
+      }
       val cleanPreferred = preferredDisplayName?.trim()?.takeIf { it.isNotEmpty() }?.take(80)
+      val resolvedName =
+        cleanPreferred
+          ?: existingSnap.getString("displayName")?.takeIf { it.isNotBlank() }
+          ?: user.displayName?.trim()?.takeIf { it.isNotEmpty() }?.take(80)
+          ?: user.email?.substringBefore("@")?.take(80)
+          ?: "Verified Member"
+
+      val cleanAppVersion = appVersion.trim().ifEmpty { "6.0" }.take(32)
+      val cleanAppVersionCode = appVersionCode.coerceIn(0L, 1_000_000L)
+      val existingCity = existingSnap.getString("city")?.trim().orEmpty()
+      val existingState = existingSnap.getString("state")?.trim().orEmpty()
+      val existingPin = existingSnap.getString("pinCode")?.trim().orEmpty()
+
+      var resolvedCity = preferredCity?.trim()?.takeIf { it.isNotEmpty() }?.take(80) ?: existingCity
+      var resolvedState = preferredState?.trim()?.takeIf { it.isNotEmpty() }?.take(80) ?: existingState
+      var resolvedPin =
+        preferredPinCode?.trim()?.filter(Char::isDigit)?.takeIf { it.isNotEmpty() }?.take(12)
+          ?: existingPin
+
+      if (resolvedCity.isBlank() || resolvedState.isBlank()) {
+        val detected = UserLocationHelper.detectApproximateCityState()
+        if (detected != null) {
+          if (resolvedCity.isBlank() && detected.city.isNotBlank()) {
+            resolvedCity = detected.city.take(80)
+          }
+          if (resolvedState.isBlank() && detected.state.isNotBlank()) {
+            resolvedState = detected.state.take(80)
+          }
+          if (resolvedPin.isBlank() && detected.pinCode.isNotBlank()) {
+            resolvedPin = detected.pinCode.take(12)
+          }
+        }
+      }
+
+      var referralCode = existingSnap.getString("referralCode")?.trim().orEmpty()
+      if (referralCode.isEmpty()) {
+        referralCode = allocateUniqueReferralCode(uid, resolvedName)
+      } else {
+        // Ensure code doc exists for older users if needed
+        runCatching {
+          val codeRef = db.collection("referral_codes").document(referralCode)
+          if (!codeRef.get().await().exists()) {
+            codeRef
+              .set(
+                mapOf(
+                  "code" to referralCode,
+                  "ownerId" to uid,
+                  "ownerName" to resolvedName,
+                  "installCount" to 0L,
+                  "createdAt" to FieldValue.serverTimestamp(),
+                  "updatedAt" to FieldValue.serverTimestamp(),
+                )
+              )
+              .await()
+          }
+        }
+      }
+
       if (!existingSnap.exists()) {
-        val displayName =
-          cleanPreferred
-            ?: user.displayName?.trim()?.takeIf { it.isNotEmpty() }?.take(80)
-            ?: user.email?.substringBefore("@")?.take(80)
-            ?: "Verified Member"
         val payload =
           mapOf(
             "userId" to uid,
-            "displayName" to displayName,
+            "displayName" to resolvedName,
             "email" to (user.email ?: "").take(160),
             "photoUrl" to user.photoUrl?.toString()?.take(600),
             "role" to UserRole.BOTH.name,
+            "city" to resolvedCity.takeIf { it.isNotEmpty() },
+            "state" to resolvedState.takeIf { it.isNotEmpty() },
+            "pinCode" to resolvedPin.takeIf { it.isNotEmpty() },
+            "appVersion" to cleanAppVersion,
+            "appVersionCode" to cleanAppVersionCode,
+            "referralCode" to referralCode,
+            "lastActiveAt" to FieldValue.serverTimestamp(),
             "createdAt" to FieldValue.serverTimestamp(),
             "updatedAt" to FieldValue.serverTimestamp(),
           ).filterValues { it != null }
         docRef.set(payload).await()
-      } else if (cleanPreferred != null) {
-        docRef
-          .update(
-            mapOf(
-              "displayName" to cleanPreferred,
-              "updatedAt" to FieldValue.serverTimestamp(),
-            )
+      } else {
+        val updates =
+          mutableMapOf<String, Any>(
+            "appVersion" to cleanAppVersion,
+            "appVersionCode" to cleanAppVersionCode,
+            "lastActiveAt" to FieldValue.serverTimestamp(),
+            "updatedAt" to FieldValue.serverTimestamp(),
           )
-          .await()
+        if (cleanPreferred != null) {
+          updates["displayName"] = cleanPreferred
+        }
+        if (resolvedCity.isNotEmpty() && resolvedCity != existingCity) {
+          updates["city"] = resolvedCity
+        }
+        if (resolvedState.isNotEmpty() && resolvedState != existingState) {
+          updates["state"] = resolvedState
+        }
+        if (resolvedPin.isNotEmpty() && resolvedPin != existingPin) {
+          updates["pinCode"] = resolvedPin
+        }
+        if (existingSnap.getString("referralCode").isNullOrBlank() && referralCode.isNotEmpty()) {
+          updates["referralCode"] = referralCode
+        }
+        docRef.update(updates).await()
       }
-      Result.success(Unit)
+
+      var referralNotice: String? = null
+      val existingReferredBy = existingSnap.getString("referredByCode").orEmpty()
+      val cleanPending =
+        pendingReferralCode?.trim()?.uppercase()?.filter { it.isLetterOrDigit() }.orEmpty()
+      if (existingReferredBy.isEmpty() && cleanPending.length >= 4) {
+        val redeemRes =
+          redeemReferralCode(
+            userId = uid,
+            userName = resolvedName,
+            userEmail = user.email ?: "",
+            rawCode = cleanPending,
+          )
+        if (redeemRes.isSuccess) {
+          referralNotice = "Referral code $cleanPending applied!"
+        }
+      }
+      Result.success(referralNotice)
+    } catch (e: CancellationException) {
+      throw e
+    } catch (e: Exception) {
+      handleFirestoreError(e, OperationType.WRITE, path)
+      Result.failure(e)
+    }
+  }
+
+  private suspend fun allocateUniqueReferralCode(uid: String, ownerName: String): String {
+    val alphabet = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
+    repeat(6) { attempt ->
+      val seed = "$uid-$attempt-${System.nanoTime()}"
+      val hashBytes = seed.hashCode().toUInt().toString(16).uppercase()
+      val randomSuffix =
+        buildString {
+          repeat(6) { idx ->
+            val pick = ((seed.hashCode() ushr (idx * 5)) xor (UUID.randomUUID().hashCode()))
+            val ch = alphabet[(pick and 0x7FFFFFFF) % alphabet.length]
+            append(ch)
+          }
+        }
+      val candidate = "PB$randomSuffix".take(8)
+      val codeRef = db.collection("referral_codes").document(candidate)
+      val snap = runCatching { codeRef.get().await() }.getOrNull()
+      if (snap != null && !snap.exists()) {
+        val written =
+          runCatching {
+            codeRef
+              .set(
+                mapOf(
+                  "code" to candidate,
+                  "ownerId" to uid,
+                  "ownerName" to ownerName.take(80),
+                  "installCount" to 0L,
+                  "createdAt" to FieldValue.serverTimestamp(),
+                  "updatedAt" to FieldValue.serverTimestamp(),
+                )
+              )
+              .await()
+            true
+          }.getOrDefault(false)
+        if (written) return candidate
+      }
+      hashBytes.length // keep local usage clean
+    }
+    val fallback = "PB${uid.uppercase().filter(Char::isLetterOrDigit).take(6).padEnd(6, '7')}"
+    runCatching {
+      db.collection("referral_codes")
+        .document(fallback)
+        .set(
+          mapOf(
+            "code" to fallback,
+            "ownerId" to uid,
+            "ownerName" to ownerName.take(80),
+            "installCount" to 0L,
+            "createdAt" to FieldValue.serverTimestamp(),
+            "updatedAt" to FieldValue.serverTimestamp(),
+          )
+        )
+        .await()
+    }
+    return fallback
+  }
+
+  fun observeReferralCodeInfo(code: String): Flow<ReferralCodeInfo?> = flow {
+    val clean = code.trim().uppercase()
+    if (clean.length < 4) {
+      emit(null)
+      return@flow
+    }
+    val uid = requireUserId()
+    db.collection("referral_codes")
+      .document(clean)
+      .snapshots()
+      .map { snap ->
+        snap.toObject(ReferralCodeInfo::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+      }
+      .catch { error ->
+        logSnapshotErrorIfSignedIn(error, OperationType.GET, "referral_codes/$clean", uid)
+        throw error
+      }
+      .collect { emit(it) }
+  }
+
+  fun observeMyReferrals(userId: String): Flow<List<ReferralInstallRecord>> =
+    db.collection("referrals")
+      .whereEqualTo("referrerUserId", userId)
+      .snapshots()
+      .map { snap ->
+        snap
+          .toObjects(
+            ReferralInstallRecord::class.java,
+            DocumentSnapshot.ServerTimestampBehavior.ESTIMATE,
+          )
+          .sortedByDescending { it.createdAt?.seconds ?: 0L }
+      }
+      .catch { error ->
+        logSnapshotErrorIfSignedIn(error, OperationType.LIST, "referrals", userId)
+        throw error
+      }
+
+  suspend fun redeemReferralCode(
+    userId: String,
+    userName: String,
+    userEmail: String,
+    rawCode: String,
+  ): Result<String> {
+    var path = "referral_codes"
+    return try {
+      val uid = requireUserId()
+      check(uid == userId) { "Refusing cross-user referral redemption." }
+      val code = rawCode.trim().uppercase().filter { it.isLetterOrDigit() }.take(20)
+      require(code.length in 4..20) { "Enter a valid referral code (e.g. PB7X9K2M)." }
+
+      val existingReferral = db.collection("referrals").document(uid).get().await()
+      if (existingReferral.exists()) {
+        return Result.failure(IllegalStateException("You have already redeemed a referral code."))
+      }
+
+      path = "referral_codes/$code"
+      val codeRef = db.collection("referral_codes").document(code)
+      val codeSnap = codeRef.get().await()
+      if (!codeSnap.exists()) {
+        return Result.failure(IllegalArgumentException("Referral code '$code' was not found."))
+      }
+      val referrerId = codeSnap.getString("ownerId").orEmpty()
+      if (referrerId.isBlank() || referrerId == uid) {
+        return Result.failure(IllegalArgumentException("You cannot use your own referral code."))
+      }
+
+      path = "referrals/$uid"
+      val installPayload =
+        mapOf(
+          "referredUserId" to uid,
+          "referredUserName" to userName.trim().ifBlank { "Member" }.take(80),
+          "referredUserEmail" to userEmail.trim().take(160),
+          "referrerUserId" to referrerId,
+          "referralCode" to code,
+          "createdAt" to FieldValue.serverTimestamp(),
+        )
+      db.collection("referrals").document(uid).set(installPayload).await()
+
+      path = "referral_codes/$code"
+      codeRef
+        .update(
+          mapOf(
+            "installCount" to FieldValue.increment(1L),
+            "updatedAt" to FieldValue.serverTimestamp(),
+          )
+        )
+        .await()
+
+      path = "users/$uid"
+      db.collection("users")
+        .document(uid)
+        .update(
+          mapOf(
+            "referredByCode" to code,
+            "referredByUserId" to referrerId,
+            "updatedAt" to FieldValue.serverTimestamp(),
+          )
+        )
+        .await()
+
+      Result.success(code)
     } catch (e: CancellationException) {
       throw e
     } catch (e: Exception) {
@@ -98,7 +368,10 @@ class PropertyRepository(
       .document(userId)
       .snapshots()
       .map { snap ->
-        snap.toObject(UserProfile::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+        val parsed =
+          snap.toObject(UserProfile::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+        val suspendedFlag = snap.getBoolean("isSuspended") == true
+        parsed?.copy(isSuspended = suspendedFlag || parsed.isSuspended)
       }
       .catch { error ->
         logSnapshotErrorIfSignedIn(error, OperationType.GET, "users/$userId", userId)
@@ -123,6 +396,45 @@ class PropertyRepository(
     }
   }
 
+  suspend fun updateUserLocation(
+    userId: String,
+    city: String,
+    state: String,
+    pinCode: String = "",
+  ): Result<Unit> {
+    val path = "users/$userId"
+    return try {
+      val uid = requireUserId()
+      check(uid == userId) { "Signed-in user changed; refusing cross-user write." }
+      val cleanCity = city.trim().take(80)
+      val cleanState = state.trim().take(80)
+      val cleanPin = pinCode.trim().filter(Char::isDigit).take(12)
+      require(cleanCity.isNotEmpty() || cleanState.isNotEmpty()) {
+        "Please enter your City or State."
+      }
+      db.collection("users")
+        .document(userId)
+        .update(
+          mapOf(
+            "city" to cleanCity,
+            "state" to cleanState,
+            "pinCode" to cleanPin,
+            "appVersion" to BuildConfig.VERSION_NAME.take(32),
+            "appVersionCode" to BuildConfig.VERSION_CODE.toLong(),
+            "lastActiveAt" to FieldValue.serverTimestamp(),
+            "updatedAt" to FieldValue.serverTimestamp(),
+          )
+        )
+        .await()
+      Result.success(Unit)
+    } catch (e: CancellationException) {
+      throw e
+    } catch (e: Exception) {
+      handleFirestoreError(e, OperationType.UPDATE, path)
+      Result.failure(e)
+    }
+  }
+
   suspend fun deleteUserAccountData(userId: String): Result<Unit> {
     var path = "users/$userId"
     return try {
@@ -131,6 +443,12 @@ class PropertyRepository(
       // Delete user's own listings & private contacts
       val ownListings = db.collection("properties").whereEqualTo("ownerId", userId).get().await()
       for (doc in ownListings.documents) {
+        runCatching {
+          val mediaDocs = doc.reference.collection("media").get().await()
+          for (mediaDoc in mediaDocs.documents) {
+            runCatching { mediaDoc.reference.delete().await() }
+          }
+        }
         runCatching { doc.reference.collection("private").document("contact").delete().await() }
         runCatching { doc.reference.delete().await() }
       }
@@ -314,12 +632,20 @@ class PropertyRepository(
     monthlyRent: Long? = null,
     buildingAge: String = "",
     hasLift: Boolean? = null,
+    pinCode: String = "",
+    city: String = "",
+    state: String = "",
+    videoChunks: List<String> = emptyList(),
+    videoMimeType: String = "video/mp4",
   ): Result<String> {
     var path = "properties"
     return try {
       val uid = requireUserId()
       val cleanTitle = title.trim()
       val cleanLocation = location.trim()
+      val cleanPinCode = pinCode.trim().filter(Char::isDigit).take(12)
+      val cleanCity = city.trim().take(80)
+      val cleanState = state.trim().take(80)
       val cleanOwner = ownerName.trim()
       val cleanPhone = contactPhone.trim()
       val cleanDesc = description.trim()
@@ -327,18 +653,28 @@ class PropertyRepository(
       val cleanFloor = floor.trim().take(40)
       val cleanBuildingAge = buildingAge.trim().take(40)
       val cleanPhotos =
-        photoKeys.map { it.trim().take(500) }.filter { it.isNotEmpty() }.take(PropertyMediaLimits.MAX_PHOTOS)
-      val cleanVideo = videoLabel.trim().take(300)
+        photoKeys
+          .map { it.trim().take(180_000) }
+          .filter { it.isNotEmpty() }
+          .take(PropertyMediaLimits.MAX_PHOTOS)
+      val cleanVideoChunks = videoChunks.map { it.trim() }.filter { it.isNotEmpty() }.take(20)
+      val safeMime = videoMimeType.trim().ifEmpty { "video/mp4" }.take(64)
+      val cleanVideo =
+        if (cleanVideoChunks.isNotEmpty()) {
+          PropertyMediaEncoder.buildFirestoreVideoLabel(cleanVideoChunks.size, safeMime)
+        } else {
+          videoLabel.trim().take(300)
+        }
 
       require(cleanTitle.length in 3..100) { "Title must be 3–100 characters." }
-      require(cleanLocation.length in 2..120) { "Location must be 2–120 characters." }
+      require(cleanLocation.length in 2..120) { "Address must be 2–120 characters." }
       require(cleanOwner.length in 1..80) { "Owner name is required." }
       require(cleanPhone.length in 7..20) { "Contact phone must be 7–20 digits." }
       require(price in 1L..10_000_000_000L) { "Enter a valid property price." }
       require(bedrooms in 0L..20L) { "Bedrooms must be between 0 and 20." }
       require(areaSqFt in 0L..1_000_000L) { "Area must be between 0 and 1,000,000 sq.ft." }
       require(cleanPhotos.size in PropertyMediaLimits.MIN_PHOTOS..PropertyMediaLimits.MAX_PHOTOS) {
-        "Upload between ${PropertyMediaLimits.MIN_PHOTOS} and ${PropertyMediaLimits.MAX_PHOTOS} photos."
+        "Upload up to ${PropertyMediaLimits.MAX_PHOTOS} photos (${PropertyMediaLimits.MIN_PHOTOS}–${PropertyMediaLimits.MAX_PHOTOS})."
       }
       require(totalMediaBytes in 0L..PropertyMediaLimits.MAX_TOTAL_BYTES) {
         "Combined photos & video must not exceed 8 MB."
@@ -356,6 +692,28 @@ class PropertyRepository(
         require(monthlyRent in 0L..10_000_000_000L) { "Enter a valid monthly rent." }
       }
 
+      // Enforce verified payment credit BEFORE creating the property when payment system is live
+      if (PremiumSchedule.isPaymentSystemLive()) {
+        val memSnap =
+          db.collection("users")
+            .document(uid)
+            .collection("private")
+            .document("membership")
+            .get()
+            .await()
+        val fieldName =
+          if (listingType == ListingType.SALE) "saleListingCredits" else "rentListingCredits"
+        val availableCredits = memSnap.getLong(fieldName) ?: 0L
+        if (availableCredits <= 0L) {
+          val feeInr = PremiumSchedule.requiredListingFeeInr(listingType)
+          return Result.failure(
+            IllegalStateException(
+              "Verified ₹$feeInr UPI payment is required before saving this ${listingType.label} property."
+            )
+          )
+        }
+      }
+
       val docRef = db.collection("properties").document()
       path = docRef.path
       val propertyPayload =
@@ -366,6 +724,9 @@ class PropertyRepository(
           "description" to cleanDesc.take(1200),
           "price" to price,
           "location" to cleanLocation,
+          "pinCode" to cleanPinCode.takeIf { it.isNotEmpty() },
+          "city" to cleanCity.takeIf { it.isNotEmpty() },
+          "state" to cleanState.takeIf { it.isNotEmpty() },
           "listingType" to listingType.name,
           "propertyCategory" to category.name,
           "bedrooms" to bedrooms,
@@ -388,6 +749,26 @@ class PropertyRepository(
         ).filterValues { it != null }
       docRef.set(propertyPayload).await()
 
+      if (cleanVideoChunks.isNotEmpty()) {
+        val totalChunks = cleanVideoChunks.size
+        cleanVideoChunks.forEachIndexed { idx, chunkData ->
+          val chunkRef = docRef.collection("media").document("video_$idx")
+          path = chunkRef.path
+          val chunkPayload =
+            mapOf(
+              "ownerId" to uid,
+              "propertyId" to docRef.id,
+              "kind" to "VIDEO_CHUNK",
+              "chunkIndex" to idx.toLong(),
+              "totalChunks" to totalChunks.toLong(),
+              "mimeType" to safeMime,
+              "data" to chunkData.take(750_000),
+              "createdAt" to FieldValue.serverTimestamp(),
+            )
+          chunkRef.set(chunkPayload).await()
+        }
+      }
+
       val contactRef = docRef.collection("private").document("contact")
       path = contactRef.path
       val contactPayload =
@@ -400,11 +781,80 @@ class PropertyRepository(
           "updatedAt" to FieldValue.serverTimestamp(),
         )
       contactRef.set(contactPayload).await()
+
+      // Backfill user's city/state profile if not yet recorded
+      if (cleanCity.isNotEmpty() || cleanState.isNotEmpty()) {
+        runCatching {
+          val userRef = db.collection("users").document(uid)
+          val userSnap = userRef.get().await()
+          if (userSnap.exists()) {
+            val updates = mutableMapOf<String, Any>()
+            if (userSnap.getString("city").isNullOrBlank() && cleanCity.isNotEmpty()) {
+              updates["city"] = cleanCity
+            }
+            if (userSnap.getString("state").isNullOrBlank() && cleanState.isNotEmpty()) {
+              updates["state"] = cleanState
+            }
+            if (userSnap.getString("pinCode").isNullOrBlank() && cleanPinCode.isNotEmpty()) {
+              updates["pinCode"] = cleanPinCode
+            }
+            if (updates.isNotEmpty()) {
+              updates["updatedAt"] = FieldValue.serverTimestamp()
+              userRef.update(updates).await()
+            }
+          }
+        }
+      }
+
+      // Consume 1 listing credit when the paid listing system is live
+      if (PremiumSchedule.isPaymentSystemLive()) {
+        runCatching {
+          val memRef =
+            db.collection("users").document(uid).collection("private").document("membership")
+          val memSnap = memRef.get().await()
+          if (memSnap.exists()) {
+            val fieldName =
+              if (listingType == ListingType.SALE) "saleListingCredits" else "rentListingCredits"
+            val currentCredits = memSnap.getLong(fieldName) ?: 0L
+            if (currentCredits > 0L) {
+              memRef
+                .update(
+                  mapOf(
+                    fieldName to (currentCredits - 1L).coerceAtLeast(0L),
+                    "updatedAt" to FieldValue.serverTimestamp(),
+                  )
+                )
+                .await()
+            }
+          }
+        }
+      }
+
       Result.success(docRef.id)
     } catch (e: CancellationException) {
       throw e
     } catch (e: Exception) {
       handleFirestoreError(e, OperationType.CREATE, path)
+      Result.failure(e)
+    }
+  }
+
+  suspend fun fetchPropertyVideoChunks(propertyId: String): Result<Pair<String, List<String>>> {
+    val path = "properties/$propertyId/media"
+    return try {
+      requireUserId()
+      val snap = db.collection("properties").document(propertyId).collection("media").get().await()
+      val chunks =
+        snap
+          .toObjects(PropertyMediaChunk::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+          .filter { it.kind == "VIDEO_CHUNK" && it.data.isNotBlank() }
+          .sortedBy { it.chunkIndex }
+      val mimeType = chunks.firstOrNull()?.mimeType?.ifBlank { "video/mp4" } ?: "video/mp4"
+      Result.success(mimeType to chunks.map { it.data })
+    } catch (e: CancellationException) {
+      throw e
+    } catch (e: Exception) {
+      handleFirestoreError(e, OperationType.LIST, path)
       Result.failure(e)
     }
   }
@@ -431,6 +881,12 @@ class PropertyRepository(
     return try {
       requireUserId()
       val propRef = db.collection("properties").document(propertyId)
+      runCatching {
+        val mediaDocs = propRef.collection("media").get().await()
+        for (mediaDoc in mediaDocs.documents) {
+          runCatching { mediaDoc.reference.delete().await() }
+        }
+      }
       runCatching { propRef.collection("private").document("contact").delete().await() }
       path = propRef.path
       propRef.delete().await()
@@ -443,62 +899,63 @@ class PropertyRepository(
     }
   }
 
-  suspend fun unlockPropertyContact(
+  private suspend fun recordUpiPaymentReceipt(
     userId: String,
-    propertyId: String,
-    paymentMethod: PaymentMethod,
-  ): Result<String> {
-    val path = "users/$userId/unlocks/$propertyId"
-    return try {
-      val uid = requireUserId()
-      check(uid == userId) { "Refusing cross-user unlock write." }
-      val refCode = "PB-${UUID.randomUUID().toString().take(8).uppercase()}"
-      db.collection("users")
-        .document(userId)
-        .collection("unlocks")
-        .document(propertyId)
-        .set(
-          mapOf(
-            "userId" to uid,
-            "propertyId" to propertyId,
-            "amountPaid" to 1000L,
-            "paymentMethod" to paymentMethod.name,
-            "referenceCode" to refCode,
-            "unlockedAt" to FieldValue.serverTimestamp(),
-          )
+    purpose: PaymentPurpose,
+    referenceCode: String,
+  ) {
+    val payRef = db.collection("users").document(userId).collection("payments").document()
+    payRef
+      .set(
+        mapOf(
+          "userId" to userId,
+          "purpose" to purpose.name,
+          "amountInr" to purpose.amountInr,
+          "upiId" to UpiPaymentHelper.UPI_ID,
+          "referenceCode" to referenceCode.take(64),
+          "createdAt" to FieldValue.serverTimestamp(),
         )
-        .await()
-      Result.success(refCode)
-    } catch (e: CancellationException) {
-      throw e
-    } catch (e: Exception) {
-      handleFirestoreError(e, OperationType.CREATE, path)
-      Result.failure(e)
-    }
+      )
+      .await()
   }
 
-  suspend fun activatePremiumPass(
+  suspend fun purchaseBuyerPass999(
     userId: String,
-    paymentMethod: PaymentMethod,
+    rawReferenceCode: String = "",
   ): Result<String> {
     val path = "users/$userId/private/membership"
     return try {
       val uid = requireUserId()
       check(uid == userId) { "Refusing cross-user membership write." }
-      val refCode = "PASS-${UUID.randomUUID().toString().take(8).uppercase()}"
-      val expiresAt = System.currentTimeMillis() + (7L * 24L * 60L * 60L * 1000L)
+      val refCode =
+        UpiPaymentHelper.sanitizeVerifiedReference(rawReferenceCode)
+          ?: return Result.failure(
+            IllegalArgumentException("Verified UPI transaction ID is required. Payment was not confirmed.")
+          )
+      val now = System.currentTimeMillis()
+      val expiresAt = now + (PremiumSchedule.BUYER_PASS_DURATION_DAYS * 24L * 60L * 60L * 1000L)
+
+      recordUpiPaymentReceipt(uid, PaymentPurpose.BUYER_PASS_999, refCode)
+
       val docRef =
         db.collection("users").document(userId).collection("private").document("membership")
       val existingSnap = docRef.get().await()
+      val existingSaleCredits = existingSnap.getLong("saleListingCredits") ?: 0L
+      val existingRentCredits = existingSnap.getLong("rentListingCredits") ?: 0L
       if (existingSnap.exists()) {
         docRef
           .update(
             mapOf(
-              "planName" to "7-Day Premium Pass (${paymentMethod.label})",
-              "amountPaid" to 999L,
+              "planName" to "1-Month Buyer Pass (UPI)",
+              "amountPaid" to PremiumSchedule.BUYER_PASS_FEE_INR,
               "premiumActive" to true,
               "referenceCode" to refCode,
               "expiresAtMillis" to expiresAt,
+              "contactQuotaLimit" to PremiumSchedule.MONTHLY_CONTACT_BASE_QUOTA,
+              "contactsUsed" to 0L,
+              "saleListingCredits" to existingSaleCredits,
+              "rentListingCredits" to existingRentCredits,
+              "cycleStartedAtMillis" to now,
               "updatedAt" to FieldValue.serverTimestamp(),
             )
           )
@@ -508,11 +965,16 @@ class PropertyRepository(
           .set(
             mapOf(
               "userId" to uid,
-              "planName" to "7-Day Premium Pass (${paymentMethod.label})",
-              "amountPaid" to 999L,
+              "planName" to "1-Month Buyer Pass (UPI)",
+              "amountPaid" to PremiumSchedule.BUYER_PASS_FEE_INR,
               "premiumActive" to true,
               "referenceCode" to refCode,
               "expiresAtMillis" to expiresAt,
+              "contactQuotaLimit" to PremiumSchedule.MONTHLY_CONTACT_BASE_QUOTA,
+              "contactsUsed" to 0L,
+              "saleListingCredits" to 0L,
+              "rentListingCredits" to 0L,
+              "cycleStartedAtMillis" to now,
               "activatedAt" to FieldValue.serverTimestamp(),
               "updatedAt" to FieldValue.serverTimestamp(),
             )
@@ -527,6 +989,203 @@ class PropertyRepository(
       Result.failure(e)
     }
   }
+
+  suspend fun purchaseExtraContacts499(
+    userId: String,
+    rawReferenceCode: String = "",
+  ): Result<String> {
+    val path = "users/$userId/private/membership"
+    return try {
+      val uid = requireUserId()
+      check(uid == userId) { "Refusing cross-user top-up write." }
+      val refCode =
+        UpiPaymentHelper.sanitizeVerifiedReference(rawReferenceCode)
+          ?: return Result.failure(
+            IllegalArgumentException("Verified UPI transaction ID is required. Payment was not confirmed.")
+          )
+      val docRef =
+        db.collection("users").document(userId).collection("private").document("membership")
+      val existingSnap = docRef.get().await()
+      val existing =
+        existingSnap.toObject(
+          PremiumMembership::class.java,
+          DocumentSnapshot.ServerTimestampBehavior.ESTIMATE,
+        )
+      if (existing == null || !existing.isBuyerPassActive()) {
+        return Result.failure(
+          IllegalStateException("Activate the ₹999 1-Month Buyer Pass before purchasing extra contacts.")
+        )
+      }
+
+      recordUpiPaymentReceipt(uid, PaymentPurpose.EXTRA_CONTACTS_499, refCode)
+
+      val nextLimit =
+        (existing.effectiveQuotaLimit() + PremiumSchedule.EXTRA_CONTACTS_PACK_SIZE).coerceAtMost(1000L)
+      val nextTotalPaid =
+        (existing.amountPaid + PremiumSchedule.EXTRA_CONTACTS_TOPUP_INR).coerceAtMost(100_000L)
+      docRef
+        .update(
+          mapOf(
+            "contactQuotaLimit" to nextLimit,
+            "amountPaid" to nextTotalPaid,
+            "referenceCode" to refCode,
+            "updatedAt" to FieldValue.serverTimestamp(),
+          )
+        )
+        .await()
+      Result.success(refCode)
+    } catch (e: CancellationException) {
+      throw e
+    } catch (e: Exception) {
+      handleFirestoreError(e, OperationType.WRITE, path)
+      Result.failure(e)
+    }
+  }
+
+  suspend fun purchaseListingCredit(
+    userId: String,
+    listingType: ListingType,
+    rawReferenceCode: String = "",
+  ): Result<String> {
+    val path = "users/$userId/private/membership"
+    return try {
+      val uid = requireUserId()
+      check(uid == userId) { "Refusing cross-user listing credit write." }
+      val purpose =
+        if (listingType == ListingType.SALE) PaymentPurpose.SALE_LISTING_999
+        else PaymentPurpose.RENT_LISTING_499
+      val refCode =
+        UpiPaymentHelper.sanitizeVerifiedReference(rawReferenceCode)
+          ?: return Result.failure(
+            IllegalArgumentException("Verified UPI transaction ID is required. Payment was not confirmed.")
+          )
+
+      recordUpiPaymentReceipt(uid, purpose, refCode)
+
+      val docRef =
+        db.collection("users").document(userId).collection("private").document("membership")
+      val existingSnap = docRef.get().await()
+      if (existingSnap.exists()) {
+        val currentSale = existingSnap.getLong("saleListingCredits") ?: 0L
+        val currentRent = existingSnap.getLong("rentListingCredits") ?: 0L
+        val nextSale = if (listingType == ListingType.SALE) (currentSale + 1L).coerceAtMost(100L) else currentSale
+        val nextRent = if (listingType != ListingType.SALE) (currentRent + 1L).coerceAtMost(100L) else currentRent
+        val currentPaid = existingSnap.getLong("amountPaid") ?: 0L
+        docRef
+          .update(
+            mapOf(
+              "saleListingCredits" to nextSale,
+              "rentListingCredits" to nextRent,
+              "amountPaid" to (currentPaid + purpose.amountInr).coerceAtMost(100_000L),
+              "referenceCode" to refCode,
+              "updatedAt" to FieldValue.serverTimestamp(),
+            )
+          )
+          .await()
+      } else {
+        docRef
+          .set(
+            mapOf(
+              "userId" to uid,
+              "planName" to purpose.title,
+              "amountPaid" to purpose.amountInr,
+              "premiumActive" to false,
+              "referenceCode" to refCode,
+              "expiresAtMillis" to 0L,
+              "contactQuotaLimit" to 0L,
+              "contactsUsed" to 0L,
+              "saleListingCredits" to if (listingType == ListingType.SALE) 1L else 0L,
+              "rentListingCredits" to if (listingType != ListingType.SALE) 1L else 0L,
+              "cycleStartedAtMillis" to System.currentTimeMillis(),
+              "activatedAt" to FieldValue.serverTimestamp(),
+              "updatedAt" to FieldValue.serverTimestamp(),
+            )
+          )
+          .await()
+      }
+      Result.success(refCode)
+    } catch (e: CancellationException) {
+      throw e
+    } catch (e: Exception) {
+      handleFirestoreError(e, OperationType.WRITE, path)
+      Result.failure(e)
+    }
+  }
+
+  suspend fun revealContactUsingBuyerPass(
+    userId: String,
+    propertyId: String,
+  ): Result<String> {
+    var path = "users/$userId/unlocks/$propertyId"
+    return try {
+      val uid = requireUserId()
+      check(uid == userId) { "Refusing cross-user unlock write." }
+      val unlockRef =
+        db.collection("users").document(userId).collection("unlocks").document(propertyId)
+      if (unlockRef.get().await().exists()) {
+        return Result.success("ALREADY-UNLOCKED")
+      }
+
+      val memRef =
+        db.collection("users").document(userId).collection("private").document("membership")
+      val memSnap = memRef.get().await()
+      val membership =
+        memSnap.toObject(
+          PremiumMembership::class.java,
+          DocumentSnapshot.ServerTimestampBehavior.ESTIMATE,
+        )
+      if (membership == null || !membership.isBuyerPassActive()) {
+        return Result.failure(
+          IllegalStateException("Buy the ₹999 1-Month Buyer Pass to unlock owner contacts.")
+        )
+      }
+      val limit = membership.effectiveQuotaLimit()
+      val used = membership.contactsUsed
+      if (used >= limit) {
+        return Result.failure(
+          IllegalStateException(
+            "Monthly limit reached ($used/$limit contacts used). Pay ₹499 to add +10 more owner contacts."
+          )
+        )
+      }
+
+      val refCode = "PASS-${used + 1}-OF-$limit"
+      unlockRef
+        .set(
+          mapOf(
+            "userId" to uid,
+            "propertyId" to propertyId,
+            "amountPaid" to 0L,
+            "paymentMethod" to PaymentMethod.PASS_QUOTA.name,
+            "referenceCode" to refCode,
+            "unlockedAt" to FieldValue.serverTimestamp(),
+          )
+        )
+        .await()
+
+      path = "users/$userId/private/membership"
+      memRef
+        .update(
+          mapOf(
+            "contactsUsed" to (used + 1L),
+            "updatedAt" to FieldValue.serverTimestamp(),
+          )
+        )
+        .await()
+
+      Result.success(refCode)
+    } catch (e: CancellationException) {
+      throw e
+    } catch (e: Exception) {
+      handleFirestoreError(e, OperationType.CREATE, path)
+      Result.failure(e)
+    }
+  }
+
+  suspend fun activatePremiumPass(
+    userId: String,
+    @Suppress("UNUSED_PARAMETER") paymentMethod: PaymentMethod,
+  ): Result<String> = purchaseBuyerPass999(userId)
 
   suspend fun getProtectedContact(propertyId: String): Result<PropertyContact?> {
     val path = "properties/$propertyId/private/contact"

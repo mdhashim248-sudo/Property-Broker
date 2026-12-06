@@ -20,10 +20,23 @@ export const FIRESTORE_DATABASE_ID =
 // Only this verified Google account is authorized by firestore.rules isAdmin()
 export const ADMIN_EMAIL = "md.hashim248@gmail.com";
 
-// Scheduled Premium Activation: Free until 31 Dec 2026; activates 1 Jan 2027 00:00:00 IST
-export const PREMIUM_ACTIVATION_ISO = "2027-01-01T00:00:00+05:30";
-export const PREMIUM_PASS_DAYS_DEFAULT = 7;
-export const PREMIUM_PASS_PRICE_DEFAULT = 999;
+// Scheduled Premium Plan Removed — Property Broker is 100% Free for all users.
+export const PAYMENT_TEST_END_ISO = null;
+export const PREMIUM_ACTIVATION_ISO = null;
+export const PREMIUM_PASS_DAYS_DEFAULT = 30;
+export const PREMIUM_PASS_PRICE_DEFAULT = 0;
+export const BUYER_PASS_CONTACT_LIMIT = 10;
+export const EXTRA_CONTACTS_PRICE_INR = 0;
+export const SALE_LISTING_FEE_INR = 0;
+export const RENT_LISTING_FEE_INR = 0;
+
+export const LISTING_STATUSES = [
+  { value: "ACTIVE", label: "Active", badgeClass: "badge-active" },
+  { value: "SOLD", label: "Sold", badgeClass: "badge-sold" },
+  { value: "RENTED", label: "Rented", badgeClass: "badge-rented" },
+  { value: "LEASED", label: "Heavy Deposit Done", badgeClass: "badge-leased" },
+  { value: "CLOSED", label: "Closed", badgeClass: "badge-closed" }
+];
 
 export const LISTING_TYPES = [
   { value: "SALE", label: "Buy / Sale", shortLabel: "Sale", color: "#1E3A8A" },
@@ -199,7 +212,7 @@ export function escapeHtml(str) {
 export function downloadCsv(filename, headers, rows) {
   const escapeCell = (val) => {
     const s = String(val ?? "").replace(/"/g, '""');
-    return /[",\n]/.test(s) ? `"${s}"` : s;
+    return /[",\r\n]/.test(s) ? `"${s}"` : s;
   };
   const lines = [
     headers.map(escapeCell).join(","),
@@ -228,4 +241,12 @@ export function getCategoryLabel(cat) {
 
 export function getPresetForCategory(cat) {
   return PROPERTY_CATEGORIES.find((c) => c.value === cat)?.preset || "preset:apartment";
+}
+
+export function getStatusLabel(status) {
+  return LISTING_STATUSES.find((s) => s.value === status)?.label || status || "Active";
+}
+
+export function getStatusBadgeClass(status) {
+  return LISTING_STATUSES.find((s) => s.value === status)?.badgeClass || "badge-active";
 }

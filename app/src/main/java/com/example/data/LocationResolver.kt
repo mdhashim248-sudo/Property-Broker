@@ -126,7 +126,12 @@ object LocationResolver {
     ) {
       return GeoPoint(lat, lng)
     }
-    return resolveCoordinatesForText(property.location, seedKey = property.id.ifBlank { property.title })
+    val fullLocation =
+      listOf(property.location, property.city, property.state, property.pinCode)
+        .map { it.trim() }
+        .filter { it.isNotEmpty() }
+        .joinToString(", ")
+    return resolveCoordinatesForText(fullLocation, seedKey = property.id.ifBlank { property.title })
   }
 
   fun resolveCoordinatesForText(locationText: String, seedKey: String = ""): GeoPoint {

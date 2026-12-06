@@ -191,6 +191,34 @@ export function subscribeAuditLogs(onData, onError) {
   );
 }
 
+export function subscribeReferralCodes(onData, onError) {
+  return onSnapshot(
+    collection(db, "referral_codes"),
+    (snap) => {
+      const items = snap.docs.map((d) => ({ id: d.id, ...d.data() }));
+      items.sort((a, b) => {
+        const diff = (Number(b.installCount) || 0) - (Number(a.installCount) || 0);
+        if (diff !== 0) return diff;
+        return (b.updatedAt?.seconds || b.createdAt?.seconds || 0) - (a.updatedAt?.seconds || a.createdAt?.seconds || 0);
+      });
+      onData(items);
+    },
+    onError
+  );
+}
+
+export function subscribeReferrals(onData, onError) {
+  return onSnapshot(
+    collection(db, "referrals"),
+    (snap) => {
+      const items = snap.docs.map((d) => ({ id: d.id, ...d.data() }));
+      items.sort((a, b) => (b.createdAt?.seconds || 0) - (a.createdAt?.seconds || 0));
+      onData(items);
+    },
+    onError
+  );
+}
+
 // ---------------- Properties CRUD ----------------
 
 export async function getPropertyContact(propertyId) {
@@ -220,7 +248,7 @@ export async function savePropertyWithContact({ existingId, existingOwnerId, adm
     areaSqFt: Math.max(0, Math.min(1000000, Math.round(Number(form.areaSqFt) || 0))),
     photoKeys,
     verifiedListing: Boolean(form.verifiedListing),
-    status: form.status === "CLOSED" ? "CLOSED" : "ACTIVE",
+    status: ["ACTIVE", "SOLD", "RENTED", "LEASED", "CLOSED"].includes(form.status) ? form.status : "ACTIVE",
     updatedAt: serverTimestamp()
   };
 
@@ -286,13 +314,20 @@ export async function savePropertyWithContact({ existingId, existingOwnerId, adm
   return propRef.id;
 }
 
-export async function togglePropertyStatus(propertyId, currentStatus) {
-  const nextStatus = currentStatus === "ACTIVE" ? "CLOSED" : "ACTIVE";
+export async function updatePropertyStatus(propertyId, nextStatus) {
+  const safeStatus = ["ACTIVE", "SOLD", "RENTED", "LEASED", "CLOSED"].includes(nextStatus)
+    ? nextStatus
+    : "ACTIVE";
   await updateDoc(doc(db, "properties", propertyId), {
-    status: nextStatus,
+    status: safeStatus,
     updatedAt: serverTimestamp()
   });
-  return nextStatus;
+  return safeStatus;
+}
+
+export async function togglePropertyStatus(propertyId, currentStatus) {
+  const nextStatus = currentStatus === "ACTIVE" ? "CLOSED" : "ACTIVE";
+  return updatePropertyStatus(propertyId, nextStatus);
 }
 
 export async function togglePropertyVerified(propertyId, currentVerified) {
@@ -320,6 +355,26 @@ export async function updateUserRole(userId, newRole) {
     role: newRole,
     updatedAt: serverTimestamp()
   });
+}
+
+export async function updateUserVerified(userId, nextVerified) {
+  const verified = Boolean(nextVerified);
+  await updateDoc(doc(db, "users", userId), {
+    verified,
+    verifiedAt: verified ? serverTimestamp() : null,
+    updatedAt: serverTimestamp()
+  });
+  return verified;
+}
+
+export async function updateUserSuspended(userId, nextSuspended) {
+  const isSuspended = Boolean(nextSuspended);
+  await updateDoc(doc(db, "users", userId), {
+    isSuspended,
+    suspendedAt: isSuspended ? serverTimestamp() : null,
+    updatedAt: serverTimestamp()
+  });
+  return isSuspended;
 }
 
 export async function deleteUserProfile(userId) {
@@ -351,19 +406,34 @@ export async function fetchAllMemberships(users) {
   return map;
 }
 
-export async function saveUserPremiumPass({ userId, planName, days, amountPaid, referenceCode, premiumActive }) {
+export async function saveUserPremiumPass({
+  userId,
+  planName,
+  days,
+  amountPaid,
+  referenceCode,
+  premiumActive,
+  contactQuotaLimit = 10,
+  contactsUsed = 0,
+  saleListingCredits = 0,
+  rentListingCredits = 0
+}) {
   const memRef = doc(db, "users", userId, "private", "membership");
   const existing = await getDoc(memRef);
   const expiresAtMillis = premiumActive
-    ? Date.now() + Math.max(1, Math.round(Number(days) || 7)) * 24 * 60 * 60 * 1000
+    ? Date.now() + Math.max(1, Math.round(Number(days) || 30)) * 24 * 60 * 60 * 1000
     : 0;
 
   const common = {
     planName: planName.trim().slice(0, 80),
-    amountPaid: Math.max(0, Math.min(10000, Math.round(Number(amountPaid) || 0))),
+    amountPaid: Math.max(0, Math.min(100000, Math.round(Number(amountPaid) || 0))),
     premiumActive: Boolean(premiumActive),
     referenceCode: referenceCode.trim().slice(0, 64),
     expiresAtMillis,
+    contactQuotaLimit: Math.max(0, Math.min(1000, Math.round(Number(contactQuotaLimit) || 0))),
+    contactsUsed: Math.max(0, Math.min(1000, Math.round(Number(contactsUsed) || 0))),
+    saleListingCredits: Math.max(0, Math.min(500, Math.round(Number(saleListingCredits) || 0))),
+    rentListingCredits: Math.max(0, Math.min(500, Math.round(Number(rentListingCredits) || 0))),
     updatedAt: serverTimestamp()
   };
 
