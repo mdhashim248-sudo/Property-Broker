@@ -3,6 +3,7 @@ package com.example.ui.viewmodel
 import android.util.Log
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.example.BuildConfig
 import com.example.data.model.ListingType
 import com.example.data.model.PropertyCategory
 import com.google.firebase.Firebase
@@ -226,16 +227,17 @@ class PropertySmartParseViewModel : ViewModel() {
         val draft = parseJsonToDraft(jsonText, defaultListingType)
         _uiState.value = SmartParseUiState.Success(draft)
       } catch (e: TimeoutCancellationException) {
-        Log.e(TAG, "Smart paste AI parse timed out", e)
+        if (BuildConfig.DEBUG) Log.e(TAG, "Smart paste AI parse timed out", e) else Log.e(TAG, "Smart paste AI parse timed out")
         _uiState.value =
           SmartParseUiState.Error("AI parsing timed out after 60 seconds. Check your internet and try again.")
       } catch (e: CancellationException) {
         throw e
       } catch (e: Exception) {
-        Log.e(TAG, "Smart paste AI parse failed", e)
+        if (BuildConfig.DEBUG) Log.e(TAG, "Smart paste AI parse failed", e) else Log.e(TAG, "Smart paste AI parse failed")
         _uiState.value =
           SmartParseUiState.Error(
-            e.localizedMessage ?: "Unable to sort property details right now. Please try again."
+            (if (BuildConfig.DEBUG) e.localizedMessage else null)
+              ?: "Unable to sort property details right now. Please try again."
           )
       }
     }

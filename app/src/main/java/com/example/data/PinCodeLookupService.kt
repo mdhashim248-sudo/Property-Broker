@@ -13,6 +13,9 @@ import java.net.URL
 import java.util.Locale
 import kotlin.coroutines.resume
 
+import org.json.JSONObject
+import java.util.concurrent.ConcurrentHashMap
+
 data class PinCodeResult(
   val pinCode: String,
   val city: String,
@@ -21,25 +24,90 @@ data class PinCodeResult(
 )
 
 object PinCodeLookupService {
+  private const val PREFS_NAME = "pincode_offline_cache"
   private val indianPinRegex = Regex("^[1-9][0-9]{5}$")
+  private val memoryCache = ConcurrentHashMap<String, PinCodeResult>()
 
   fun isValidIndianPinCode(raw: String): Boolean = indianPinRegex.matches(raw.trim())
+
+  fun getCachedCount(context: Context): Int =
+    runCatching {
+      context.applicationContext
+        .getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        .all
+        .size
+    }.getOrDefault(0)
+
+  fun clearCache(context: Context) {
+    memoryCache.clear()
+    runCatching {
+      context.applicationContext
+        .getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        .edit()
+        .clear()
+        .apply()
+    }
+  }
+
+  private fun readFromDiskCache(context: Context, pin: String): PinCodeResult? {
+    memoryCache[pin]?.let { return it }
+    return runCatching {
+      val prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+      val raw = prefs.getString(pin, null) ?: return@runCatching null
+      val json = JSONObject(raw)
+      val city = json.optString("city").trim()
+      val state = json.optString("state").trim()
+      val locality = json.optString("locality").trim()
+      if (city.isEmpty() && state.isEmpty()) null
+      else PinCodeResult(pinCode = pin, city = city, state = state, locality = locality).also {
+        memoryCache[pin] = it
+      }
+    }.getOrNull()
+  }
+
+  private fun saveToDiskCache(context: Context, result: PinCodeResult) {
+    memoryCache[result.pinCode] = result
+    runCatching {
+      val json =
+        JSONObject()
+          .put("city", result.city)
+          .put("state", result.state)
+          .put("locality", result.locality)
+      context.applicationContext
+        .getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        .edit()
+        .putString(result.pinCode, json.toString())
+        .apply()
+    }
+  }
 
   suspend fun lookup(context: Context, rawPinCode: String): PinCodeResult? {
     val pin = rawPinCode.trim()
     if (!isValidIndianPinCode(pin)) return null
+
+    // 0. Instant Offline Cache hit (memory + persistent disk)
+    val cached = withContext(Dispatchers.IO) { readFromDiskCache(context, pin) }
+    if (cached != null) return cached
 
     // 1. Primary: Official India Post public HTTPS API
     val fromIndiaPost =
       withTimeoutOrNull(6000L) {
         withContext(Dispatchers.IO) { fetchFromPostalApi(pin) }
       }
-    if (fromIndiaPost != null) return fromIndiaPost
+    if (fromIndiaPost != null) {
+      withContext(Dispatchers.IO) { saveToDiskCache(context, fromIndiaPost) }
+      return fromIndiaPost
+    }
 
     // 2. Fallback: Android Geocoder lookup for "<pin>, India"
-    return withTimeoutOrNull(4000L) {
-      withContext(Dispatchers.IO) { fetchFromGeocoder(context, pin) }
+    val fromGeocoder =
+      withTimeoutOrNull(4000L) {
+        withContext(Dispatchers.IO) { fetchFromGeocoder(context, pin) }
+      }
+    if (fromGeocoder != null) {
+      withContext(Dispatchers.IO) { saveToDiskCache(context, fromGeocoder) }
     }
+    return fromGeocoder
   }
 
   private fun fetchFromPostalApi(pin: String): PinCodeResult? {

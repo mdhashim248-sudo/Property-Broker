@@ -26,8 +26,11 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowLeft
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
+import androidx.compose.material.icons.automirrored.filled.OpenInNew
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Videocam
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -202,6 +205,7 @@ fun FullScreenPhotoGalleryDialog(
 fun WalkthroughVideoPlayerDialog(
   videoUri: Uri,
   title: String,
+  onOpenInExternalPlayer: (() -> Unit)? = null,
   onDismiss: () -> Unit,
 ) {
   var isBuffering by remember(videoUri) { mutableStateOf(true) }
@@ -302,7 +306,38 @@ fun WalkthroughVideoPlayerDialog(
             }
           }
         }
-        Spacer(Modifier.height(8.dp))
+        if (onOpenInExternalPlayer != null) {
+          Box(
+            contentAlignment = Alignment.Center,
+            modifier =
+              Modifier.fillMaxWidth()
+                .background(Color(0xFF141824))
+                .padding(horizontal = 14.dp, vertical = 10.dp),
+          ) {
+            Button(
+              onClick = onOpenInExternalPlayer,
+              colors =
+                ButtonDefaults.buttonColors(
+                  containerColor = Color.White.copy(alpha = 0.16f),
+                  contentColor = Color.White,
+                ),
+              modifier = Modifier.fillMaxWidth().height(48.dp).testTag("open_external_video_player_button"),
+            ) {
+              Icon(
+                imageVector = Icons.AutoMirrored.Filled.OpenInNew,
+                contentDescription = null,
+                modifier = Modifier.size(18.dp),
+              )
+              Spacer(Modifier.width(8.dp))
+              Text(
+                text = stringResource(R.string.open_in_video_player),
+                fontWeight = FontWeight.SemiBold,
+              )
+            }
+          }
+        } else {
+          Spacer(Modifier.height(8.dp))
+        }
       }
     }
   }

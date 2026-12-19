@@ -38,17 +38,14 @@ fun handleFirestoreError(
 
   val safeMessage = rootError.message ?: rootError.javaClass.simpleName
 
+  val errorCode =
+    generateSequence(exception) { it.cause }
+      .filterIsInstance<FirebaseFirestoreException>()
+      .firstOrNull()?.code?.name ?: "UNKNOWN"
+
   if (!BuildConfig.DEBUG) {
-    val sanitizedJson =
-      JSONObject()
-        .apply {
-          put("error", safeMessage)
-          put("operationType", operationType.value)
-          put("path", path)
-        }
-        .toString()
-    Log.e("FirestoreError", "Firestore operation failed (${operationType.value})")
-    return sanitizedJson
+    Log.e("FirestoreError", "Firestore operation failed (${operationType.value}, code=$errorCode)")
+    return "Unable to complete request. Please try again."
   }
 
   val auth = FirebaseAuth.getInstance()
@@ -58,22 +55,19 @@ fun handleFirestoreError(
     currentUser?.providerData?.map { provider ->
       JSONObject().apply {
         put("providerId", provider.providerId)
-        put("email", provider.email)
       }
     } ?: emptyList()
 
   val authInfoJson =
     JSONObject().apply {
-      put("userId", currentUser?.uid)
-      put("email", currentUser?.email)
+      put("signedIn", currentUser != null)
       put("emailVerified", currentUser?.isEmailVerified)
-      put("tenantId", currentUser?.tenantId)
       put("providerInfo", JSONArray(providerInfoList))
     }
 
   val errorInfoJson =
     JSONObject().apply {
-      put("error", safeMessage)
+      put("code", errorCode)
       put("operationType", operationType.value)
       put("path", path)
       put("authInfo", authInfoJson)
@@ -92,8 +86,11 @@ fun extractFirestoreErrorMessage(error: Throwable, fallback: String): String {
   return when (firestoreError?.code) {
     FirebaseFirestoreException.Code.PERMISSION_DENIED ->
       "Access restricted by security rules. Please verify permissions or unlock status."
-    FirebaseFirestoreException.Code.UNAVAILABLE ->
+    FirebaseFirestoreException.Code.UNAVAILABLE,
+    FirebaseFirestoreException.Code.DEADLINE_EXCEEDED ->
       "Network unavailable. Changes will sync when back online."
-    else -> firestoreError?.localizedMessage ?: error.localizedMessage ?: fallback
+    FirebaseFirestoreException.Code.RESOURCE_EXHAUSTED ->
+      "Service is busy right now. Please try again shortly."
+    else -> fallback
   }
 }

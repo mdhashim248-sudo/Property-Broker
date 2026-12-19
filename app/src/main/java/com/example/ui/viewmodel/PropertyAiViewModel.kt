@@ -3,6 +3,7 @@ package com.example.ui.viewmodel
 import android.util.Log
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.example.BuildConfig
 import com.example.data.model.ListingType
 import com.example.data.model.PropertyCategory
 import com.example.data.model.PropertyFormatters
@@ -125,7 +126,7 @@ class PropertyAiViewModel : ViewModel() {
           )
         }
       } catch (e: TimeoutCancellationException) {
-        Log.e(TAG, "AI generation timed out", e)
+        if (BuildConfig.DEBUG) Log.e(TAG, "AI generation timed out", e) else Log.e(TAG, "AI generation timed out")
         removeStreamingPlaceholder(
           assistantId = assistantId,
           error = "AI request timed out after 60 seconds. Check your connection and try again.",
@@ -133,10 +134,11 @@ class PropertyAiViewModel : ViewModel() {
       } catch (e: CancellationException) {
         throw e
       } catch (e: Exception) {
-        Log.e(TAG, "Firebase AI generation failed", e)
+        if (BuildConfig.DEBUG) Log.e(TAG, "Firebase AI generation failed", e) else Log.e(TAG, "Firebase AI generation failed")
         removeStreamingPlaceholder(
           assistantId = assistantId,
-          error = e.localizedMessage ?: "Unable to reach AI assistant right now.",
+          error = (if (BuildConfig.DEBUG) e.localizedMessage else null)
+            ?: "Unable to reach AI assistant right now.",
         )
       }
     }

@@ -46,17 +46,26 @@ export const db = getFirestore(app, FIRESTORE_DATABASE_ID);
 
 const googleProvider = new GoogleAuthProvider();
 googleProvider.setCustomParameters({
-  prompt: "select_account",
-  login_hint: ADMIN_EMAIL
+  prompt: "select_account"
 });
 
-export function isAuthorizedAdmin(user) {
-  return Boolean(
-    user &&
-    user.emailVerified &&
-    user.email &&
-    user.email.toLowerCase() === ADMIN_EMAIL.toLowerCase()
-  );
+export async function isAuthorizedAdmin(user) {
+  if (!user || !user.emailVerified || !user.email) return false;
+  try {
+    // Only the verified Admin allowed by firestore.rules isAdmin() can list admin_audit_logs
+    await getDocsFromServer(query(collection(db, "admin_audit_logs"), limit(1)));
+    return true;
+  } catch (err) {
+    if (err?.code === "unavailable") {
+      try {
+        await getDocs(query(collection(db, "admin_audit_logs"), limit(1)));
+        return true;
+      } catch {
+        return false;
+      }
+    }
+    return false;
+  }
 }
 
 export async function signInAdminWithGoogle() {
@@ -90,7 +99,7 @@ export function subscribeAuth(callback) {
 // ---------------- Live Collection Subscriptions ----------------
 
 export function subscribeProperties(onData, onError) {
-  const q = query(collection(db, "properties"), orderBy("updatedAt", "desc"));
+  const q = query(collection(db, "properties"), orderBy("updatedAt", "desc"), limit(200));
   return onSnapshot(
     q,
     (snap) => {
@@ -100,7 +109,7 @@ export function subscribeProperties(onData, onError) {
     (err) => {
       // Fallback if any legacy doc lacks updatedAt
       if (err?.code === "failed-precondition") {
-        onSnapshot(collection(db, "properties"), (snap) => {
+        onSnapshot(query(collection(db, "properties"), limit(200)), (snap) => {
           onData(snap.docs.map((d) => ({ id: d.id, ...d.data() })));
         }, onError);
       } else {
@@ -111,7 +120,7 @@ export function subscribeProperties(onData, onError) {
 }
 
 export async function fetchPropertiesOnce() {
-  const orderedQuery = query(collection(db, "properties"), orderBy("updatedAt", "desc"));
+  const orderedQuery = query(collection(db, "properties"), orderBy("updatedAt", "desc"), limit(500));
   const readSnap = async (targetQuery) => {
     try {
       return await getDocsFromServer(targetQuery);
@@ -128,7 +137,7 @@ export async function fetchPropertiesOnce() {
     return snap.docs.map((d) => ({ id: d.id, ...d.data() }));
   } catch (err) {
     if (err?.code === "failed-precondition") {
-      const snap = await readSnap(collection(db, "properties"));
+      const snap = await readSnap(query(collection(db, "properties"), limit(500)));
       const items = snap.docs.map((d) => ({ id: d.id, ...d.data() }));
       items.sort((a, b) => (b.updatedAt?.seconds || 0) - (a.updatedAt?.seconds || 0));
       return items;
@@ -139,7 +148,7 @@ export async function fetchPropertiesOnce() {
 
 export function subscribeUsers(onData, onError) {
   return onSnapshot(
-    collection(db, "users"),
+    query(collection(db, "users"), limit(500)),
     (snap) => {
       const items = snap.docs.map((d) => ({ id: d.id, ...d.data() }));
       items.sort((a, b) => (b.createdAt?.seconds || 0) - (a.createdAt?.seconds || 0));
@@ -151,7 +160,7 @@ export function subscribeUsers(onData, onError) {
 
 export function subscribeChats(onData, onError) {
   return onSnapshot(
-    collection(db, "chats"),
+    query(collection(db, "chats"), limit(200)),
     (snap) => {
       const items = snap.docs.map((d) => ({ id: d.id, ...d.data() }));
       items.sort((a, b) => (b.updatedAt?.seconds || 0) - (a.updatedAt?.seconds || 0));
@@ -162,10 +171,10 @@ export function subscribeChats(onData, onError) {
 }
 
 export function subscribeChatMessages(chatId, onData, onError) {
-  const q = query(collection(db, "chats", chatId, "messages"), orderBy("createdAt", "asc"));
+  const q = query(collection(db, "chats", chatId, "messages"), orderBy("createdAt", "desc"), limit(100));
   return onSnapshot(
     q,
-    (snap) => onData(snap.docs.map((d) => ({ id: d.id, ...d.data() }))),
+    (snap) => onData(snap.docs.map((d) => ({ id: d.id, ...d.data() })).reverse()),
     onError
   );
 }
@@ -193,7 +202,7 @@ export function subscribeAuditLogs(onData, onError) {
 
 export function subscribeReferralCodes(onData, onError) {
   return onSnapshot(
-    collection(db, "referral_codes"),
+    query(collection(db, "referral_codes"), limit(500)),
     (snap) => {
       const items = snap.docs.map((d) => ({ id: d.id, ...d.data() }));
       items.sort((a, b) => {
@@ -209,7 +218,7 @@ export function subscribeReferralCodes(onData, onError) {
 
 export function subscribeReferrals(onData, onError) {
   return onSnapshot(
-    collection(db, "referrals"),
+    query(collection(db, "referrals"), limit(500)),
     (snap) => {
       const items = snap.docs.map((d) => ({ id: d.id, ...d.data() }));
       items.sort((a, b) => (b.createdAt?.seconds || 0) - (a.createdAt?.seconds || 0));
@@ -252,12 +261,7 @@ export async function savePropertyWithContact({ existingId, existingOwnerId, adm
     updatedAt: serverTimestamp()
   };
 
-  if (form.latitude !== "" && form.latitude != null && !Number.isNaN(Number(form.latitude))) {
-    basePayload.latitude = Number(form.latitude);
-  }
-  if (form.longitude !== "" && form.longitude != null && !Number.isNaN(Number(form.longitude))) {
-    basePayload.longitude = Number(form.longitude);
-  }
+  // Exact coordinates are stored exclusively inside private/contact (protected by rules).
 
   const cleanFloor = (form.floor || "").trim().slice(0, 40);
   if (cleanFloor || isEdit) {
@@ -300,6 +304,12 @@ export async function savePropertyWithContact({ existingId, existingOwnerId, adm
     whatsappEnabled: Boolean(form.whatsappEnabled),
     updatedAt: serverTimestamp()
   };
+  if (form.latitude !== "" && form.latitude != null && !Number.isNaN(Number(form.latitude))) {
+    contactUpdate.latitude = Number(form.latitude);
+  }
+  if (form.longitude !== "" && form.longitude != null && !Number.isNaN(Number(form.longitude))) {
+    contactUpdate.longitude = Number(form.longitude);
+  }
 
   if (contactSnap.exists()) {
     await updateDoc(contactRef, contactUpdate);
@@ -475,7 +485,7 @@ export async function saveAppSettings(payload, adminEmail) {
     doc(db, "app_config", "settings"),
     {
       ...payload,
-      updatedBy: adminEmail || ADMIN_EMAIL,
+      updatedBy: adminEmail || "admin",
       updatedAt: serverTimestamp()
     },
     { merge: true }
@@ -499,8 +509,8 @@ export async function recordAdminAuditLog({
       entityType,
       entityId: String(entityId || "settings").slice(0, 128),
       summary: String(summary || action).trim().slice(0, 240),
-      details: String(details || "").trim().slice(0, 500),
-      adminEmail: (adminEmail || ADMIN_EMAIL).trim().slice(0, 160),
+      details: String(details || "").trim().slice(0, 1000),
+      adminEmail: (adminEmail || "admin").trim().slice(0, 160),
       createdAt: serverTimestamp()
     });
   } catch (err) {

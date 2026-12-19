@@ -6,6 +6,7 @@ import android.util.Log
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.data.ChatRepository
+import com.example.data.PlayableVideo
 import com.example.data.PremiumSchedule
 import com.example.data.PropertyMediaEncoder
 import com.example.data.PropertyRepository
@@ -111,8 +112,11 @@ class PropertyDetailViewModel(
   private val _previewBuyerMode = MutableStateFlow(false)
   val previewBuyerMode: StateFlow<Boolean> = _previewBuyerMode.asStateFlow()
 
-  private val _playableVideoUri = MutableStateFlow<Uri?>(null)
-  val playableVideoUri: StateFlow<Uri?> = _playableVideoUri.asStateFlow()
+  private val _pendingExternalVideo = MutableStateFlow<PlayableVideo?>(null)
+  val pendingExternalVideo: StateFlow<PlayableVideo?> = _pendingExternalVideo.asStateFlow()
+
+  private val _inAppFallbackVideo = MutableStateFlow<PlayableVideo?>(null)
+  val inAppFallbackVideo: StateFlow<PlayableVideo?> = _inAppFallbackVideo.asStateFlow()
 
   private val _videoLoading = MutableStateFlow(false)
   val videoLoading: StateFlow<Boolean> = _videoLoading.asStateFlow()
@@ -234,22 +238,57 @@ class PropertyDetailViewModel(
       return
     }
 
+    val appContext = context.applicationContext
+
     if (label.startsWith("https://", ignoreCase = true)) {
-      _playableVideoUri.value = Uri.parse(label)
+      _pendingExternalVideo.value =
+        PlayableVideo(
+          uri = Uri.parse(label),
+          mimeType = PropertyMediaEncoder.normalizeVideoMimeType(null, label),
+          title = property.title,
+        )
       return
     }
 
     if (label.startsWith("content://", ignoreCase = true)) {
-      val parsed = Uri.parse(label)
-      val readable =
-        runCatching {
-          context.contentResolver.openAssetFileDescriptor(parsed, "r")?.use { true } ?: false
-        }.getOrDefault(false)
-      if (readable) {
-        _playableVideoUri.value = parsed
-      } else {
-        _statusMessage.value =
-          "This older video was stored locally on the uploader's device and is unavailable here."
+      viewModelScope.launch {
+        _videoLoading.value = true
+        val parsed = Uri.parse(label)
+        val readable =
+          runCatching {
+            appContext.contentResolver.openAssetFileDescriptor(parsed, "r")?.use { true } ?: false
+          }.getOrDefault(false)
+        if (readable) {
+          val mimeType =
+            PropertyMediaEncoder.normalizeVideoMimeType(
+              appContext.contentResolver.getType(parsed),
+              label,
+            )
+          val cachedFile =
+            PropertyMediaEncoder.copyContentUriToCacheFile(
+              context = appContext,
+              propertyId = property.id,
+              sourceUri = parsed,
+              mimeType = mimeType,
+            )
+          val shareableUri =
+            if (cachedFile != null) {
+              runCatching { PropertyMediaEncoder.getShareableVideoUri(appContext, cachedFile) }
+                .getOrElse { parsed }
+            } else {
+              parsed
+            }
+          _pendingExternalVideo.value =
+            PlayableVideo(
+              uri = shareableUri,
+              mimeType = mimeType,
+              title = property.title,
+            )
+        } else {
+          _statusMessage.value =
+            "This older video was stored locally on the uploader's device and is unavailable here."
+        }
+        _videoLoading.value = false
       }
       return
     }
@@ -257,21 +296,57 @@ class PropertyDetailViewModel(
     if (PropertyMediaEncoder.isFirestoreChunkedVideo(label)) {
       viewModelScope.launch {
         _videoLoading.value = true
+        val expectedMime = PropertyMediaEncoder.parseFirestoreVideoMimeType(label)
+        val cachedFile =
+          PropertyMediaEncoder.findCachedVideoFile(
+            context = appContext,
+            propertyId = property.id,
+            mimeType = expectedMime,
+          )
+        if (cachedFile != null) {
+          val shareableUri =
+            runCatching { PropertyMediaEncoder.getShareableVideoUri(appContext, cachedFile) }
+              .getOrNull()
+          if (shareableUri != null) {
+            _pendingExternalVideo.value =
+              PlayableVideo(
+                uri = shareableUri,
+                mimeType = PropertyMediaEncoder.normalizeVideoMimeType(expectedMime, cachedFile.name),
+                title = property.title,
+              )
+            _videoLoading.value = false
+            return@launch
+          }
+        }
+
         propertyRepository
           .fetchPropertyVideoChunks(property.id)
-          .onSuccess { (mimeType, chunks) ->
+          .onSuccess { (rawMimeType, chunks) ->
             if (chunks.isEmpty()) {
               _statusMessage.value = "Walkthrough video could not be found."
             } else {
+              val mimeType = PropertyMediaEncoder.normalizeVideoMimeType(rawMimeType)
               val file =
                 PropertyMediaEncoder.decodeVideoChunksToCacheFile(
-                  context = context.applicationContext,
+                  context = appContext,
                   propertyId = property.id,
                   chunks = chunks,
                   mimeType = mimeType,
                 )
               if (file != null) {
-                _playableVideoUri.value = Uri.fromFile(file)
+                val shareableUri =
+                  runCatching { PropertyMediaEncoder.getShareableVideoUri(appContext, file) }
+                    .getOrNull()
+                if (shareableUri != null) {
+                  _pendingExternalVideo.value =
+                    PlayableVideo(
+                      uri = shareableUri,
+                      mimeType = mimeType,
+                      title = property.title,
+                    )
+                } else {
+                  _statusMessage.value = "Unable to prepare walkthrough video for playback."
+                }
               } else {
                 _statusMessage.value = "Unable to prepare walkthrough video for playback."
               }
@@ -289,8 +364,16 @@ class PropertyDetailViewModel(
     _statusMessage.value = "Walkthrough video format is not supported on this device."
   }
 
+  fun consumePendingExternalVideo() {
+    _pendingExternalVideo.value = null
+  }
+
+  fun showInAppFallbackVideo(video: PlayableVideo) {
+    _inAppFallbackVideo.value = video
+  }
+
   fun dismissVideoPlayer() {
-    _playableVideoUri.value = null
+    _inAppFallbackVideo.value = null
   }
 
   private companion object {

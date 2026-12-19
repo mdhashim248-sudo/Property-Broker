@@ -8,6 +8,7 @@ import androidx.credentials.CredentialManager
 import androidx.credentials.CustomCredential
 import androidx.credentials.GetCredentialRequest
 import androidx.credentials.exceptions.GetCredentialCancellationException
+import com.example.BuildConfig
 import com.example.R
 import com.google.android.libraries.identity.googleid.GetGoogleIdOption
 import com.google.android.libraries.identity.googleid.GetSignInWithGoogleOption
@@ -90,6 +91,13 @@ fun attemptAutoSignIn(
   }
 }
 
+private tailrec fun Context.findActivity(): Activity? =
+  when (this) {
+    is Activity -> this
+    is android.content.ContextWrapper -> baseContext.findActivity()
+    else -> null
+  }
+
 fun onGoogleSignInClicked(
   context: Context,
   credentialManager: CredentialManager,
@@ -105,7 +113,7 @@ fun onGoogleSignInClicked(
       onAuthError("Google Sign-In configuration missing: default_web_client_id not found")
       return
     }
-  val activity = context as? Activity
+  val activity = context.findActivity()
   if (activity == null) {
     onAuthError("Unable to launch Google Sign-In without an active screen.")
     return
@@ -131,8 +139,8 @@ fun onGoogleSignInClicked(
       Log.w(TAG, "Google Sign-In flow cancelled or dismissed: ${e.message}", e)
       onAuthCancelled()
     } catch (e: Exception) {
-      Log.e(TAG, "Google Sign-In failed", e)
-      onAuthError(e.localizedMessage ?: "Sign in failed. Please try again.")
+      if (BuildConfig.DEBUG) Log.e(TAG, "Google Sign-In failed", e) else Log.e(TAG, "Google Sign-In failed")
+      onAuthError("Sign in failed. Please check your connection and try again.")
     }
   }
 }
@@ -173,7 +181,7 @@ suspend fun deleteAuthenticatedFirebaseAccount(
         IllegalStateException("For security, please sign out and sign back in before deleting your account.")
       )
     } catch (e: Exception) {
-      Log.e(TAG, "Account deletion failed", e)
+      if (BuildConfig.DEBUG) Log.e(TAG, "Account deletion failed", e) else Log.e(TAG, "Account deletion failed")
       Result.failure(e)
     }
   }

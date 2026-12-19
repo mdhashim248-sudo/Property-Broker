@@ -34,7 +34,9 @@ import androidx.compose.material.icons.filled.AccountBalanceWallet
 import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.CardGiftcard
 import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.CloudDone
 import androidx.compose.material.icons.filled.DeleteForever
+import androidx.compose.material.icons.filled.DeleteSweep
 import androidx.compose.material.icons.filled.Description
 import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.filled.Forum
@@ -84,6 +86,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -103,10 +106,13 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.BuildConfig
 import com.example.R
+import com.example.data.OfflineCacheManager
+import com.example.data.OfflineCacheStats
 import com.example.data.PaymentPurpose
 import com.example.data.PinCodeLookupService
 import com.example.data.PremiumSchedule
 import com.example.data.UpiPaymentHelper
+import kotlinx.coroutines.launch
 import com.example.data.model.ListingType
 import com.example.data.model.PremiumMembership
 import com.example.data.model.UserRole
@@ -130,6 +136,7 @@ internal fun openPrivacyPolicy(context: Context) {
   runCatching {
     val intent =
       Intent(Intent.ACTION_VIEW, Uri.parse(PRIVACY_POLICY_URL)).apply {
+        addCategory(Intent.CATEGORY_BROWSABLE)
         addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
       }
     context.startActivity(intent)
@@ -798,6 +805,138 @@ fun ProfileScreen(
           }
         }
 
+        // Offline Cache & Storage Card
+        var cacheStats by remember { mutableStateOf<OfflineCacheStats?>(null) }
+        var isClearingCache by remember { mutableStateOf(false) }
+        var cacheStatusMessage by remember { mutableStateOf<String?>(null) }
+        val cacheScope = rememberCoroutineScope()
+        val cacheClearedText = stringResource(R.string.offline_cache_cleared_message)
+
+        LaunchedEffect(Unit) {
+          cacheStats = OfflineCacheManager.getCacheStats(context)
+        }
+
+        Card(
+          shape = RoundedCornerShape(14.dp),
+          colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+          elevation = CardDefaults.cardElevation(defaultElevation = 2.dp),
+          modifier = Modifier.fillMaxWidth().testTag("profile_offline_cache_card"),
+        ) {
+          Column(
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+            modifier = Modifier.fillMaxWidth().padding(16.dp),
+          ) {
+            Row(
+              verticalAlignment = Alignment.CenterVertically,
+              horizontalArrangement = Arrangement.SpaceBetween,
+              modifier = Modifier.fillMaxWidth(),
+            ) {
+              Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+              ) {
+                Icon(
+                  imageVector = Icons.Filled.CloudDone,
+                  contentDescription = null,
+                  tint = BrokerGreen,
+                  modifier = Modifier.size(20.dp),
+                )
+                Text(
+                  text = stringResource(R.string.offline_cache_card_title),
+                  style = MaterialTheme.typography.titleMedium,
+                  fontWeight = FontWeight.Bold,
+                )
+              }
+              Surface(
+                color = BrokerGreen.copy(alpha = 0.14f),
+                shape = RoundedCornerShape(6.dp),
+              ) {
+                Text(
+                  text = "ACTIVE",
+                  fontSize = 10.sp,
+                  fontWeight = FontWeight.Bold,
+                  color = BrokerGreen,
+                  modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+                )
+              }
+            }
+            Text(
+              text = stringResource(R.string.offline_cache_card_subtitle),
+              style = MaterialTheme.typography.bodySmall,
+              color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            val statsSnapshot = cacheStats
+            Surface(
+              color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.65f),
+              shape = RoundedCornerShape(10.dp),
+              modifier = Modifier.fillMaxWidth(),
+            ) {
+              Column(
+                verticalArrangement = Arrangement.spacedBy(4.dp),
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 10.dp),
+              ) {
+                Text(
+                  text =
+                    if (statsSnapshot != null) {
+                      "Media Cache: ${statsSnapshot.formattedTotalSize()}"
+                    } else {
+                      "Calculating offline storage…"
+                    },
+                  style = MaterialTheme.typography.bodyMedium,
+                  fontWeight = FontWeight.SemiBold,
+                  color = BrokerIndigo,
+                )
+                if (statsSnapshot != null) {
+                  Text(
+                    text =
+                      "${statsSnapshot.cachedVideoCount} cached videos • ${statsSnapshot.cachedPinCodeCount} cached PIN codes • 100 MB listing & chat cache",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                  )
+                }
+              }
+            }
+            if (!cacheStatusMessage.isNullOrBlank()) {
+              Text(
+                text = cacheStatusMessage.orEmpty(),
+                style = MaterialTheme.typography.bodySmall,
+                color = BrokerGreen,
+                fontWeight = FontWeight.SemiBold,
+              )
+            }
+            OutlinedButton(
+              onClick = {
+                if (isClearingCache) return@OutlinedButton
+                cacheScope.launch {
+                  isClearingCache = true
+                  cacheStats = OfflineCacheManager.clearMediaCache(context)
+                  cacheStatusMessage = cacheClearedText
+                  isClearingCache = false
+                }
+              },
+              enabled = !isClearingCache,
+              shape = RoundedCornerShape(10.dp),
+              modifier =
+                Modifier.fillMaxWidth().height(48.dp).testTag("profile_clear_cache_button"),
+            ) {
+              Icon(
+                imageVector = Icons.Filled.DeleteSweep,
+                contentDescription = null,
+                tint = BrokerIndigo,
+                modifier = Modifier.size(18.dp),
+              )
+              Spacer(Modifier.width(8.dp))
+              Text(
+                text =
+                  if (isClearingCache) "Clearing Cache…"
+                  else stringResource(R.string.offline_cache_clear_button),
+                color = BrokerIndigo,
+                fontWeight = FontWeight.SemiBold,
+              )
+            }
+          }
+        }
+
         // Sign Out & Account Deletion Actions (Play Store Data Safety Compliance)
         OutlinedButton(
           onClick = onSignOut,
@@ -1463,15 +1602,15 @@ private val propertyBrokerTerms =
     ),
     TermsClause(
       number = "2",
-      heading = "100% Free Property Listing & Access",
+      heading = "3-Phase Pricing & Verified UPI Payments",
       body =
-        "Property Broker is completely free for owners, brokers, buyers, and renters. There are no compulsory listing fees, no Premium subscription passes, and no scheduled paid-plan lockouts. You can list Sale, Rent, and Heavy Deposit properties, view property map locations, and connect directly with owners at zero cost.",
+        "Property Broker follows a transparent server-verified 3-phase schedule (Live Testing → Free Hold through 31 Jan 2027 → Permanent Activation on 1 Feb 2027 UTC). During active payment phases, posting requires a verified UPI payment on Save Property (₹999 for Sale, ₹499 for Rent/Heavy Deposit), and buyer contact/map access requires the ₹999 30-day Buyer Pass (10 owner contacts) with optional ₹499 top-up (+10 contacts). All payments are verified automatically from the NPCI bank callback.",
     ),
     TermsClause(
       number = "3",
       heading = "AI Smart Paste & Listing Accuracy",
       body =
-        "Owners and brokers may use the built-in AI Smart Paste tool to copy property details from WhatsApp or other sources and auto-fill listing fields. You remain responsible for reviewing all AI-sorted values (price, area, address, Pin Code, City, State, and contact number) and ensuring media (0–5 photos and optional walkthrough video up to 8 MB total) is genuine before saving.",
+        "Owners and brokers may use the built-in AI Smart Paste tool to copy property details from WhatsApp or other sources and auto-fill listing fields. You remain responsible for reviewing all AI-sorted values (price, area, address, Pin Code, City, State, and contact number) and ensuring media (0–2 photos and optional walkthrough video up to 8 MB total) is genuine before saving.",
     ),
     TermsClause(
       number = "4",

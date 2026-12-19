@@ -130,7 +130,7 @@ fun UpiPaymentDialog(
             UpiPaymentVerificationResult(
               status = UpiPaymentStatus.FAILED,
               orderRef = freshOrderRef,
-              message = err.localizedMessage ?: "Unable to launch UPI app. Please try again.",
+              message = "Unable to launch UPI app. Please try again.",
             )
         }
       }

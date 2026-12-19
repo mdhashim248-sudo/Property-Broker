@@ -46,8 +46,6 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import com.example.R
 
-private const val SUPPORT_EMAIL = "md.hashim248@gmail.com"
-
 @Composable
 fun SuspendedAccountScreen(
   userEmail: String,
@@ -131,18 +129,7 @@ fun SuspendedAccountScreen(
           Spacer(modifier = Modifier.height(4.dp))
 
           OutlinedButton(
-            onClick = {
-              val subject = Uri.encode("Account Suspension Review — Property Broker")
-              val body =
-                Uri.encode(
-                  "Hello Admin,\n\nMy account ($userEmail) is currently suspended. Please review my account access.\n"
-                )
-              val intent =
-                Intent(Intent.ACTION_SENDTO).apply {
-                  data = Uri.parse("mailto:$SUPPORT_EMAIL?subject=$subject&body=$body")
-                }
-              runCatching { context.startActivity(intent) }
-            },
+            onClick = { openPrivacyPolicy(context) },
             modifier =
               Modifier.fillMaxWidth()
                 .height(50.dp)

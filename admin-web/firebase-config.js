@@ -17,18 +17,21 @@ export const FIREBASE_CONFIG = {
 export const FIRESTORE_DATABASE_ID =
   "ai-studio-android-property-927de2c4-bc76-4f59-b4aa-99e514cdbdd6";
 
-// Only this verified Google account is authorized by firestore.rules isAdmin()
-export const ADMIN_EMAIL = "md.hashim248@gmail.com";
+// Admin authorization is enforced server-side in firestore.rules (never expose personal admin email in public client JS)
+export const ADMIN_EMAIL = "";
 
-// Scheduled Premium Plan Removed — Property Broker is 100% Free for all users.
-export const PAYMENT_TEST_END_ISO = null;
-export const PREMIUM_ACTIVATION_ISO = null;
+// 3-Phase Payment Schedule (authoritative clock is Firestore server request.time):
+// Phase 1 (Live Testing): before 2026-11-23 14:00 IST (08:30 UTC)
+// Phase 2 (Free Hold): 2026-11-23 14:00 IST through 2027-01-31 23:59:59 UTC
+// Phase 3 (Permanent Activation): from 2027-02-01 00:00 UTC onward
+export const PAYMENT_TEST_END_ISO = "2026-11-23T08:30:00Z";
+export const PREMIUM_ACTIVATION_ISO = "2027-02-01T00:00:00Z";
 export const PREMIUM_PASS_DAYS_DEFAULT = 30;
-export const PREMIUM_PASS_PRICE_DEFAULT = 0;
+export const PREMIUM_PASS_PRICE_DEFAULT = 999;
 export const BUYER_PASS_CONTACT_LIMIT = 10;
-export const EXTRA_CONTACTS_PRICE_INR = 0;
-export const SALE_LISTING_FEE_INR = 0;
-export const RENT_LISTING_FEE_INR = 0;
+export const EXTRA_CONTACTS_PRICE_INR = 499;
+export const SALE_LISTING_FEE_INR = 999;
+export const RENT_LISTING_FEE_INR = 499;
 
 export const LISTING_STATUSES = [
   { value: "ACTIVE", label: "Active", badgeClass: "badge-active" },
@@ -211,7 +214,9 @@ export function escapeHtml(str) {
 
 export function downloadCsv(filename, headers, rows) {
   const escapeCell = (val) => {
-    const s = String(val ?? "").replace(/"/g, '""');
+    let s = String(val ?? "");
+    if (/^[=+\-@\t\r]/.test(s)) s = `'${s}`;
+    s = s.replace(/"/g, '""');
     return /[",\r\n]/.test(s) ? `"${s}"` : s;
   };
   const lines = [

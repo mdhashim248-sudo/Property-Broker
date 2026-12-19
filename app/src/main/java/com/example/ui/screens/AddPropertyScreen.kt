@@ -43,6 +43,7 @@ import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Compress
 import androidx.compose.material.icons.filled.ContentPaste
 import androidx.compose.material.icons.filled.Elevator
 import androidx.compose.material.icons.filled.KeyboardArrowDown
@@ -99,6 +100,7 @@ import androidx.compose.ui.unit.sp
 import com.example.R
 import com.example.data.GeoPoint
 import com.example.data.LocationResolver
+import com.example.data.MediaCompressor
 import com.example.data.PaymentPurpose
 import com.example.data.PinCodeLookupService
 import com.example.data.PremiumSchedule
@@ -119,10 +121,13 @@ import com.example.ui.theme.BrokerTeal
 import com.example.ui.viewmodel.SmartParseUiState
 import kotlinx.coroutines.launch
 import java.util.Locale
+import kotlin.math.roundToInt
 
 private data class MediaAttachment(
   val key: String,
   val sizeBytes: Long,
+  val originalBytes: Long = sizeBytes,
+  val sourceUri: String = key,
 )
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
@@ -134,11 +139,12 @@ fun AddPropertyScreen(
   defaultEmail: String,
   isSubmitting: Boolean,
   requiresPremiumGate: Boolean = false,
+  membership: com.example.data.model.PremiumMembership? = null,
   expandAiSmartPaste: Boolean = false,
   smartParseState: SmartParseUiState = SmartParseUiState.Idle,
   onParseSmartText: (rawText: String, currentType: ListingType) -> Unit = { _, _ -> },
   onResetSmartParse: () -> Unit = {},
-  onPayListingFee: (referenceCode: String, onPaidSuccess: () -> Unit) -> Unit = { _, _ -> },
+  onPayListingFee: (listingType: ListingType, referenceCode: String, onPaidSuccess: () -> Unit) -> Unit = { _, _, _ -> },
   onOpenPremium: () -> Unit = {},
   onBack: () -> Unit,
   onSubmit: (
@@ -211,6 +217,14 @@ fun AddPropertyScreen(
       if (activeListingType == ListingType.SALE) PaymentPurpose.SALE_LISTING_999
       else PaymentPurpose.RENT_LISTING_499
     }
+  val effectiveRequiresGate =
+    remember(activeListingType, membership, requiresPremiumGate) {
+      if (membership != null || !PremiumSchedule.isFreeHoldPeriod()) {
+        !PremiumSchedule.canAddProperty(activeListingType, membership)
+      } else {
+        requiresPremiumGate
+      }
+    }
 
   DisposableEffect(Unit) {
     onDispose { onResetSmartParse() }
@@ -249,9 +263,14 @@ fun AddPropertyScreen(
 
   val selectedPhotos = remember { mutableStateListOf<MediaAttachment>() }
   var selectedVideo by remember { mutableStateOf<MediaAttachment?>(null) }
+  var isCompressingMedia by remember { mutableStateOf(false) }
+  var compressionStatusText by remember { mutableStateOf<String?>(null) }
+  var videoCompressionProgress by remember { mutableStateOf<Int?>(null) }
 
   val currentTotalBytes =
     selectedPhotos.sumOf { it.sizeBytes } + (selectedVideo?.sizeBytes ?: 0L)
+  val currentOriginalBytes =
+    selectedPhotos.sumOf { it.originalBytes } + (selectedVideo?.originalBytes ?: 0L)
   val usedMbText = formatBytesAsMb(currentTotalBytes)
   val usageFraction =
     (currentTotalBytes.toFloat() / PropertyMediaLimits.MAX_TOTAL_BYTES.toFloat()).coerceIn(0f, 1f)
@@ -290,61 +309,123 @@ fun AddPropertyScreen(
     }
   }
 
-  // Single Unified Media Picker (Photos + Video together, 0–5 photos optional, 8 MB total)
+  // Single Unified Media Picker with Automatic High Compression (Photos + Video together)
   val unifiedMediaPicker =
     rememberLauncherForActivityResult(
       contract = ActivityResultContracts.PickMultipleVisualMedia(PropertyMediaLimits.MAX_PHOTOS + 1),
       onResult = { uris ->
-        if (uris.isEmpty()) return@rememberLauncherForActivityResult
-        var runningBytes =
-          selectedPhotos.sumOf { it.sizeBytes } + (selectedVideo?.sizeBytes ?: 0L)
-        var skippedSizeCount = 0
-        var skippedCapCount = 0
+        if (uris.isEmpty() || isCompressingMedia) return@rememberLauncherForActivityResult
+        scope.launch {
+          isCompressingMedia = true
+          mediaNotice = null
+          var runningBytes =
+            selectedPhotos.sumOf { it.sizeBytes } + (selectedVideo?.sizeBytes ?: 0L)
+          var skippedSizeCount = 0
+          var skippedCapCount = 0
+          var failedCount = 0
 
-        uris.forEach { uri ->
-          val mimeType = context.contentResolver.getType(uri).orEmpty()
-          val isVideo = mimeType.startsWith("video/", ignoreCase = true)
-          val itemBytes = queryUriSizeBytes(context, uri, isVideo)
-
-          if (isVideo) {
-            val previousVideoBytes = selectedVideo?.sizeBytes ?: 0L
-            val candidateBytes = (runningBytes - previousVideoBytes) + itemBytes
-            if (itemBytes <= PropertyMediaEncoder.MAX_CLOUD_VIDEO_RAW_BYTES &&
-              candidateBytes <= PropertyMediaLimits.MAX_TOTAL_BYTES
-            ) {
-              selectedVideo = MediaAttachment(uri.toString(), itemBytes)
-              runningBytes = candidateBytes
+          val pickedPhotos = mutableListOf<Uri>()
+          var pickedVideoUri: Uri? = null
+          uris.forEach { uri ->
+            val mimeType = context.contentResolver.getType(uri).orEmpty()
+            if (mimeType.startsWith("video/", ignoreCase = true)) {
+              pickedVideoUri = uri
             } else {
-              skippedSizeCount++
+              pickedPhotos.add(uri)
             }
-          } else {
+          }
+
+          // 1. Auto High-Compress Photos immediately (EXIF-corrected + compact JPEG)
+          pickedPhotos.forEachIndexed { idx, uri ->
             val uriStr = uri.toString()
-            if (selectedPhotos.any { it.key == uriStr }) {
-              return@forEach
+            if (selectedPhotos.any { it.sourceUri == uriStr }) {
+              return@forEachIndexed
             }
             if (selectedPhotos.size >= PropertyMediaLimits.MAX_PHOTOS) {
               skippedCapCount++
-              return@forEach
+              return@forEachIndexed
             }
-            if (runningBytes + itemBytes <= PropertyMediaLimits.MAX_TOTAL_BYTES) {
-              selectedPhotos.add(MediaAttachment(uriStr, itemBytes))
-              runningBytes += itemBytes
+            videoCompressionProgress = null
+            compressionStatusText =
+              if (pickedPhotos.size > 1) {
+                "High-compressing photo ${idx + 1} of ${pickedPhotos.size}…"
+              } else {
+                "High-compressing photo…"
+              }
+            val compressed = MediaCompressor.compressPhoto(context, uriStr)
+            if (compressed == null) {
+              failedCount++
+              return@forEachIndexed
+            }
+            if (runningBytes + compressed.compressedBytes <= PropertyMediaLimits.MAX_TOTAL_BYTES) {
+              selectedPhotos.add(
+                MediaAttachment(
+                  key = compressed.dataUri,
+                  sizeBytes = compressed.compressedBytes,
+                  originalBytes = compressed.originalBytes,
+                  sourceUri = uriStr,
+                )
+              )
+              runningBytes += compressed.compressedBytes
             } else {
               skippedSizeCount++
             }
           }
-        }
 
-        mediaNotice =
-          when {
-            skippedSizeCount > 0 && skippedCapCount > 0 ->
-              "Skipped $skippedSizeCount file(s) exceeding size limit (video max 6 MB / total 8 MB) and $skippedCapCount over the 5-photo cap."
-            skippedSizeCount > 0 ->
-              "Skipped $skippedSizeCount file(s) to stay within the 6 MB video / 8.00 MB total limit."
-            skippedCapCount > 0 ->
-              "Maximum 5 photos per property; skipped $skippedCapCount extra photo(s)."
-            else -> null
+          // 2. Auto High-Compress Walkthrough Video using Media3 Transformer (H.264 MP4)
+          pickedVideoUri?.let { videoUri ->
+            val previousVideoBytes = selectedVideo?.sizeBytes ?: 0L
+            val maxAllowedForVideo =
+              minOf(
+                PropertyMediaEncoder.MAX_CLOUD_VIDEO_RAW_BYTES,
+                (PropertyMediaLimits.MAX_TOTAL_BYTES - (runningBytes - previousVideoBytes))
+                  .coerceAtLeast(0L),
+              )
+            videoCompressionProgress = 0
+            compressionStatusText = "High-compressing video… 0%"
+            val compressedVideo =
+              MediaCompressor.compressVideo(
+                context = context,
+                sourceUri = videoUri,
+                maxOutputBytes = maxAllowedForVideo,
+                onProgress = { pct ->
+                  videoCompressionProgress = pct
+                  compressionStatusText = "High-compressing video… $pct%"
+                },
+              )
+            if (compressedVideo != null &&
+              compressedVideo.compressedBytes <= maxAllowedForVideo
+            ) {
+              selectedVideo =
+                MediaAttachment(
+                  key = compressedVideo.uri.toString(),
+                  sizeBytes = compressedVideo.compressedBytes,
+                  originalBytes = compressedVideo.originalBytes,
+                  sourceUri = videoUri.toString(),
+                )
+              runningBytes = (runningBytes - previousVideoBytes) + compressedVideo.compressedBytes
+            } else {
+              skippedSizeCount++
+            }
           }
+
+          isCompressingMedia = false
+          compressionStatusText = null
+          videoCompressionProgress = null
+
+          mediaNotice =
+            when {
+              skippedSizeCount > 0 && skippedCapCount > 0 ->
+                "Skipped $skippedSizeCount file(s) still above the 6 MB video / 8 MB total limit after compression, and $skippedCapCount over the 5-photo cap."
+              skippedSizeCount > 0 ->
+                "Could not fit $skippedSizeCount file(s) within the 6 MB video / 8.00 MB total limit even after high compression. Try a shorter clip."
+              skippedCapCount > 0 ->
+                "Maximum 5 photos per property; skipped $skippedCapCount extra photo(s)."
+              failedCount > 0 ->
+                "Unable to read $failedCount selected photo(s)."
+              else -> null
+            }
+        }
       },
     )
 
@@ -1218,12 +1299,37 @@ fun AddPropertyScreen(
               verticalAlignment = Alignment.CenterVertically,
               modifier = Modifier.fillMaxWidth(),
             ) {
-              Text(
-                text = "Photos & Video (Optional)",
-                fontSize = 16.sp,
-                fontWeight = FontWeight.Bold,
-                color = BrokerIndigo,
-              )
+              Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                Text(
+                  text = "Photos & Video (Optional)",
+                  fontSize = 16.sp,
+                  fontWeight = FontWeight.Bold,
+                  color = BrokerIndigo,
+                )
+                Surface(
+                  color = BrokerGreen.copy(alpha = 0.13f),
+                  shape = RoundedCornerShape(6.dp),
+                ) {
+                  Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp),
+                  ) {
+                    Icon(
+                      imageVector = Icons.Filled.Compress,
+                      contentDescription = null,
+                      tint = BrokerGreen,
+                      modifier = Modifier.size(13.dp),
+                    )
+                    Text(
+                      text = stringResource(R.string.auto_compressor_badge),
+                      fontSize = 11.sp,
+                      fontWeight = FontWeight.Bold,
+                      color = BrokerGreen,
+                    )
+                  }
+                }
+              }
               Text(
                 text = "$usedMbText / 8.00 MB",
                 style = MaterialTheme.typography.labelLarge,
@@ -1249,7 +1355,7 @@ fun AddPropertyScreen(
                   PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageAndVideo)
                 )
               },
-              enabled = currentTotalBytes < PropertyMediaLimits.MAX_TOTAL_BYTES,
+              enabled = !isCompressingMedia && currentTotalBytes < PropertyMediaLimits.MAX_TOTAL_BYTES,
               shape = MaterialTheme.shapes.small,
               colors =
                 ButtonDefaults.buttonColors(
@@ -1264,12 +1370,97 @@ fun AddPropertyScreen(
                 modifier = Modifier.size(18.dp),
               )
               Spacer(Modifier.width(8.dp))
-              Text("Select Photos & Video from Gallery")
+              Text(
+                if (isCompressingMedia) "Compressing Media…"
+                else "Select Photos & Video from Gallery"
+              )
+            }
+
+            if (isCompressingMedia) {
+              Surface(
+                color = BrokerDeepPurple.copy(alpha = 0.09f),
+                shape = RoundedCornerShape(10.dp),
+                modifier = Modifier.fillMaxWidth().testTag("media_compression_progress_card"),
+              ) {
+                Column(
+                  verticalArrangement = Arrangement.spacedBy(6.dp),
+                  modifier = Modifier.fillMaxWidth().padding(10.dp),
+                ) {
+                  Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                  ) {
+                    CircularProgressIndicator(
+                      color = BrokerDeepPurple,
+                      strokeWidth = 2.dp,
+                      modifier = Modifier.size(16.dp),
+                    )
+                    Text(
+                      text = compressionStatusText ?: stringResource(R.string.compressing_photos_status),
+                      style = MaterialTheme.typography.labelMedium,
+                      fontWeight = FontWeight.SemiBold,
+                      color = BrokerIndigo,
+                    )
+                  }
+                  val pct = videoCompressionProgress
+                  if (pct != null) {
+                    LinearProgressIndicator(
+                      progress = { (pct / 100f).coerceIn(0f, 1f) },
+                      color = BrokerGreen,
+                      trackColor = MaterialTheme.colorScheme.surfaceVariant,
+                      modifier =
+                        Modifier.fillMaxWidth().height(5.dp).clip(RoundedCornerShape(999.dp)),
+                    )
+                  } else {
+                    LinearProgressIndicator(
+                      color = BrokerGreen,
+                      trackColor = MaterialTheme.colorScheme.surfaceVariant,
+                      modifier =
+                        Modifier.fillMaxWidth().height(5.dp).clip(RoundedCornerShape(999.dp)),
+                    )
+                  }
+                }
+              }
+            }
+
+            if (!isCompressingMedia &&
+              currentOriginalBytes > currentTotalBytes &&
+              currentOriginalBytes > 0L
+            ) {
+              val savedPct =
+                (((currentOriginalBytes - currentTotalBytes) * 100.0) / currentOriginalBytes)
+                  .roundToInt()
+                  .coerceIn(1, 99)
+              Surface(
+                color = BrokerGreen.copy(alpha = 0.11f),
+                shape = RoundedCornerShape(8.dp),
+                modifier = Modifier.fillMaxWidth().testTag("media_compression_savings_banner"),
+              ) {
+                Row(
+                  verticalAlignment = Alignment.CenterVertically,
+                  horizontalArrangement = Arrangement.spacedBy(6.dp),
+                  modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
+                ) {
+                  Icon(
+                    imageVector = Icons.Filled.CheckCircle,
+                    contentDescription = null,
+                    tint = BrokerGreen,
+                    modifier = Modifier.size(16.dp),
+                  )
+                  Text(
+                    text =
+                      "Auto-compressed: ${formatShortSize(currentOriginalBytes)} → ${formatShortSize(currentTotalBytes)} ($savedPct% smaller)",
+                    style = MaterialTheme.typography.labelMedium,
+                    fontWeight = FontWeight.SemiBold,
+                    color = BrokerGreen,
+                  )
+                }
+              }
             }
 
             Text(
               text =
-                "Photos: ${selectedPhotos.size}/${PropertyMediaLimits.MAX_PHOTOS} (0–${PropertyMediaLimits.MAX_PHOTOS} optional) • Video: ${if (selectedVideo != null) "1/1" else "0/1"} (max 6 MB) • 8 MB total",
+                "Photos: ${selectedPhotos.size}/${PropertyMediaLimits.MAX_PHOTOS} • Video: ${if (selectedVideo != null) "1/1" else "0/1"} • ${stringResource(R.string.auto_compressor_hint)}",
               style = MaterialTheme.typography.bodySmall,
               color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
@@ -1289,7 +1480,7 @@ fun AddPropertyScreen(
               ) {
                 itemsIndexed(
                   items = selectedPhotos,
-                  key = { _, attachment -> attachment.key },
+                  key = { _, attachment -> attachment.sourceUri },
                   contentType = { _, _ -> "selected_photo" },
                 ) { idx, attachment ->
                   Box(modifier = Modifier.size(96.dp)) {
@@ -1356,7 +1547,12 @@ fun AddPropertyScreen(
                     )
                     Spacer(Modifier.width(8.dp))
                     Text(
-                      text = "Video selected (${formatShortSize(video.sizeBytes)})",
+                      text =
+                        if (video.originalBytes > video.sizeBytes) {
+                          "Video compressed: ${formatShortSize(video.originalBytes)} → ${formatShortSize(video.sizeBytes)}"
+                        } else {
+                          "Video selected (${formatShortSize(video.sizeBytes)})"
+                        },
                       style = MaterialTheme.typography.labelMedium,
                       color = MaterialTheme.colorScheme.onSecondaryContainer,
                     )
@@ -1587,19 +1783,19 @@ fun AddPropertyScreen(
 
         Button(
           onClick = {
-            if (!validateForm() || isPreparingSubmission || isSubmitting) return@Button
-            if (requiresPremiumGate) {
+            if (!validateForm() || isPreparingSubmission || isCompressingMedia || isSubmitting) return@Button
+            if (effectiveRequiresGate) {
               // Payment required on Save Property: open strict UPI payment tracker; NEVER save unpaid
               showSavePaymentDialog = true
             } else {
               launchPropertySubmission()
             }
           },
-          enabled = !isSubmitting && !isPreparingSubmission,
+          enabled = !isSubmitting && !isPreparingSubmission && !isCompressingMedia,
           shape = MaterialTheme.shapes.small,
           colors =
             ButtonDefaults.buttonColors(
-              containerColor = if (requiresPremiumGate) BrokerDeepPurple else BrokerBlue,
+              containerColor = if (effectiveRequiresGate) BrokerDeepPurple else BrokerBlue,
               contentColor = Color.White,
             ),
           modifier = Modifier.fillMaxWidth().height(56.dp).testTag("save_property_button"),
@@ -1619,7 +1815,7 @@ fun AddPropertyScreen(
           } else {
             Text(
               text =
-                if (requiresPremiumGate) "Pay ₹$requiredFeeInr & Save Property"
+                if (effectiveRequiresGate) "Pay ₹$requiredFeeInr & Save Property"
                 else "Save Property",
               fontSize = 17.sp,
               fontWeight = FontWeight.Bold,
@@ -1637,7 +1833,7 @@ fun AddPropertyScreen(
               "Complete verified ₹$requiredFeeInr UPI payment to save & publish your ${activeListingType.label} property. Unpaid or cancelled properties are NOT saved.",
             onDismiss = { showSavePaymentDialog = false },
             onConfirmPayment = { verifiedRef ->
-              onPayListingFee(verifiedRef) {
+              onPayListingFee(activeListingType, verifiedRef) {
                 showSavePaymentDialog = false
                 launchPropertySubmission()
               }

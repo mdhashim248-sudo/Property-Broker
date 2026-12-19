@@ -159,7 +159,7 @@ data class PropertyListing(
   val hasVideo: Boolean = false,
   val videoLabel: String = "",
   val totalMediaBytes: Long = 0L,
-  val verifiedListing: Boolean = true,
+  val verifiedListing: Boolean = false,
   val status: String = ListingStatus.ACTIVE.name,
   val latitude: Double? = null,
   val longitude: Double? = null,
@@ -188,7 +188,7 @@ data class PropertyMediaChunk(
 
 object PropertyMediaLimits {
   const val MIN_PHOTOS = 0
-  const val MAX_PHOTOS = 5
+  const val MAX_PHOTOS = 2
   const val MAX_VIDEOS = 1
   const val MAX_TOTAL_BYTES = 8L * 1024L * 1024L
   const val PRESET_ESTIMATED_BYTES = 180_000L
@@ -202,6 +202,8 @@ data class PropertyContact(
   val contactPhone: String = "",
   val contactEmail: String = "",
   val whatsappEnabled: Boolean = true,
+  val latitude: Double? = null,
+  val longitude: Double? = null,
   @ServerTimestamp val createdAt: Timestamp? = null,
   @ServerTimestamp val updatedAt: Timestamp? = null,
 )

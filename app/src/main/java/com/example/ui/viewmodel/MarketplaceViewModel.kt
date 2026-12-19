@@ -20,6 +20,7 @@ import com.example.data.model.ReferralInstallRecord
 import com.example.data.model.UserProfile
 import com.example.data.model.UserRole
 import com.google.firebase.auth.FirebaseUser
+import com.google.firebase.firestore.DocumentSnapshot
 import com.google.firebase.firestore.FirebaseFirestoreException
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -60,6 +61,14 @@ class MarketplaceViewModel(
 
   private val _isSubmitting = MutableStateFlow(false)
   val isSubmitting: StateFlow<Boolean> = _isSubmitting.asStateFlow()
+
+  private val _extraActiveProperties = MutableStateFlow<List<PropertyListing>>(emptyList())
+  private val _lastActiveCursor = MutableStateFlow<DocumentSnapshot?>(null)
+  private val _hasMoreActiveProperties = MutableStateFlow(true)
+  val hasMoreActiveProperties: StateFlow<Boolean> = _hasMoreActiveProperties.asStateFlow()
+  private val _isLoadingMoreProperties = MutableStateFlow(false)
+  val isLoadingMoreProperties: StateFlow<Boolean> = _isLoadingMoreProperties.asStateFlow()
+  private var lastLiveCursor: DocumentSnapshot? = null
 
   val userProfile: StateFlow<UserProfile?> =
     propertyRepository
@@ -156,13 +165,18 @@ class MarketplaceViewModel(
       )
 
   val filteredPropertiesState: StateFlow<UiState<List<PropertyListing>>> =
-    combine(activePropertiesState, _filter, favoriteIds) { state, filterVal, favs ->
+    combine(activePropertiesState, _extraActiveProperties, _filter, favoriteIds) { state, extra, filterVal, favs ->
         when (state) {
           is UiState.Loading -> UiState.Loading
           is UiState.Error -> state
           is UiState.Success -> {
+            val seenIds = HashSet<String>(state.data.size + extra.size)
+            val merged = buildList {
+              state.data.forEach { if (seenIds.add(it.id)) add(it) }
+              extra.forEach { if (seenIds.add(it.id)) add(it) }
+            }
             val filtered =
-              state.data.filter { item ->
+              merged.filter { item ->
                 val matchesType =
                   filterVal.listingType == null || item.listingType == filterVal.listingType.name
                 val matchesCat =
@@ -273,6 +287,54 @@ class MarketplaceViewModel(
 
   fun clearBanner() {
     _actionBanner.value = null
+  }
+
+  fun loadMoreActiveProperties() {
+    if (_isLoadingMoreProperties.value || !_hasMoreActiveProperties.value) return
+    val currentLiveSize = (activePropertiesState.value as? UiState.Success)?.data?.size ?: 0
+    if (currentLiveSize < PropertyRepository.DEFAULT_PAGE_SIZE.toInt() && _lastActiveCursor.value == null) {
+      _hasMoreActiveProperties.value = false
+      return
+    }
+    viewModelScope.launch {
+      _isLoadingMoreProperties.value = true
+      var cursor = _lastActiveCursor.value ?: lastLiveCursor
+      if (cursor == null) {
+        val firstPage = propertyRepository.fetchActivePropertiesPage(lastVisible = null)
+        firstPage.onSuccess { (_, lastDoc) ->
+          cursor = lastDoc
+          lastLiveCursor = lastDoc
+        }.onFailure { err ->
+          _isLoadingMoreProperties.value = false
+          _actionBanner.value = extractFirestoreErrorMessage(err, "Unable to load more properties.")
+          return@launch
+        }
+      }
+      if (cursor == null) {
+        _hasMoreActiveProperties.value = false
+        _isLoadingMoreProperties.value = false
+        return@launch
+      }
+      propertyRepository
+        .fetchActivePropertiesPage(lastVisible = cursor)
+        .onSuccess { (nextItems, nextCursor) ->
+          if (nextItems.isEmpty()) {
+            _hasMoreActiveProperties.value = false
+          } else {
+            val existingIds = _extraActiveProperties.value.map { it.id }.toHashSet()
+            _extraActiveProperties.value =
+              _extraActiveProperties.value + nextItems.filter { it.id !in existingIds }
+            _lastActiveCursor.value = nextCursor
+            if (nextItems.size < PropertyRepository.DEFAULT_PAGE_SIZE.toInt()) {
+              _hasMoreActiveProperties.value = false
+            }
+          }
+        }
+        .onFailure { err ->
+          _actionBanner.value = extractFirestoreErrorMessage(err, "Unable to load more properties.")
+        }
+      _isLoadingMoreProperties.value = false
+    }
   }
 
   fun toggleFavorite(propertyId: String) {

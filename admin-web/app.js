@@ -725,7 +725,7 @@ function logAudit(action, entityType, entityId, summary, details = "") {
     entityId,
     summary,
     details,
-    adminEmail: state.adminUser?.email || ADMIN_EMAIL
+    adminEmail: state.adminUser?.email || "admin"
   });
 }
 
@@ -785,7 +785,7 @@ function renderAuditLogTable() {
           <span class="badge badge-neutral">${escapeHtml(entry.entityType)}</span>
           <div class="cell-sub" style="margin-top:3px;"><code>${escapeHtml(String(entry.entityId || "").slice(0, 18))}</code></div>
         </td>
-        <td class="cell-sub">${escapeHtml(entry.adminEmail || ADMIN_EMAIL)}</td>
+        <td class="cell-sub">${escapeHtml(entry.adminEmail || "admin")}</td>
       </tr>`;
     })
     .join("");
@@ -982,7 +982,7 @@ function getListingBadgeClass(type) {
 
 function isRenderableImageUrl(rawKey) {
   const s = String(rawKey || "").trim();
-  return /^https:\/\//i.test(s) || /^data:image\/(png|jpeg|jpg|webp|gif);base64,/i.test(s);
+  return /^https:\/\//i.test(s) || /^data:image\/(png|jpeg|jpg|webp);base64,/i.test(s);
 }
 
 function getPresetVisual(rawKey, category) {
@@ -1944,7 +1944,7 @@ function renderUsersTable() {
       const isVerified = Boolean(u.verified);
       const isSuspended = Boolean(u.isSuspended);
       const isAdminAccount = Boolean(
-        u.email && u.email.toLowerCase() === ADMIN_EMAIL.toLowerCase()
+        state.adminUser?.email && u.email && u.email.toLowerCase() === state.adminUser.email.toLowerCase()
       );
       const roleOptions = USER_ROLES.map(
         (r) => `<option value="${r.value}" ${u.role === r.value ? "selected" : ""}>${r.label}</option>`
@@ -2337,7 +2337,7 @@ async function openPropertyModal(prop = null) {
     $("pf-whatsapp").checked = contact ? Boolean(contact.whatsappEnabled) : true;
   } else {
     $("pf-owner-name").value = state.adminUser?.displayName || "Property Broker Admin";
-    $("pf-email").value = state.adminUser?.email || ADMIN_EMAIL;
+    $("pf-email").value = state.adminUser?.email || "";
     $("pf-lift").value = "false";
     $("pf-verified").checked = true;
     $("pf-whatsapp").checked = true;
@@ -3025,7 +3025,7 @@ function bindEvents() {
     const uid = btn.dataset.uid;
     const targetUser = state.users.find((u) => u.id === uid);
     if (btn.classList.contains("js-user-suspend-toggle")) {
-      if (targetUser?.email && targetUser.email.toLowerCase() === ADMIN_EMAIL.toLowerCase()) {
+      if (state.adminUser?.email && targetUser?.email && targetUser.email.toLowerCase() === state.adminUser.email.toLowerCase()) {
         showToast("Admin account cannot be suspended.", "error");
         return;
       }
@@ -3262,7 +3262,7 @@ function bindEvents() {
       ["Timestamp", "Action", "Entity_Type", "Entity_ID", "Summary", "Details", "Admin_Email"],
       getFilteredAuditLogs().map((e) => [
         formatTimestamp(e.createdAt), e.action, e.entityType, e.entityId,
-        e.summary, e.details || "", e.adminEmail || ADMIN_EMAIL
+        e.summary, e.details || "", e.adminEmail || "admin"
       ])
     );
     showToast("Audit Log CSV downloaded.", "success");
@@ -3479,11 +3479,11 @@ function initApp() {
       return;
     }
 
-    if (!isAuthorizedAdmin(user)) {
+    if (!(await isAuthorizedAdmin(user))) {
       clearSubscriptions();
       await signOutAdmin();
       $("login-error").textContent =
-        `Access denied for "${user.email || "unknown account"}". Please sign in with the verified admin Google account (${ADMIN_EMAIL}).`;
+        `Access denied for "${user.email || "unknown account"}". This account is not authorized to access the Admin Portal.`;
       $("login-error").classList.remove("hidden");
       $("app-shell").classList.add("hidden");
       $("login-gate").classList.remove("hidden");
@@ -3492,7 +3492,7 @@ function initApp() {
 
     state.adminUser = user;
     $("admin-name").textContent = user.displayName || "Admin";
-    $("admin-email").textContent = user.email || ADMIN_EMAIL;
+    $("admin-email").textContent = user.email || "Admin Account";
     $("admin-avatar").textContent = (user.displayName || "A").charAt(0).toUpperCase();
 
     $("login-gate").classList.add("hidden");

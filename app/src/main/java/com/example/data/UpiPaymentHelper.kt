@@ -170,8 +170,7 @@ object UpiPaymentHelper {
       )
 
     val validResponseCode =
-      responseCode.isEmpty() ||
-        responseCode == "00" ||
+      responseCode == "00" ||
         responseCode == "0" ||
         responseCode == "SUCCESS"
 
@@ -179,12 +178,12 @@ object UpiPaymentHelper {
       (sanitizeVerifiedReference(txnId)?.length ?: 0) >= 4 ||
         (sanitizeVerifiedReference(approvalRefNo)?.length ?: 0) >= 4
 
-    val txnRefMatchesIfPresent =
-      returnedTxnRef.isBlank() ||
+    val txnRefMatches =
+      returnedTxnRef.isNotBlank() &&
         returnedTxnRef.equals(orderRef, ignoreCase = true)
 
     return when {
-      rawStatus == "SUCCESS" && validResponseCode && hasBankReference && txnRefMatchesIfPresent -> {
+      rawStatus == "SUCCESS" && validResponseCode && hasBankReference && txnRefMatches -> {
         val displayRef = sanitizeVerifiedReference(txnId) ?: sanitizeVerifiedReference(approvalRefNo).orEmpty()
         UpiPaymentVerificationResult(
           status = UpiPaymentStatus.SUCCESS,

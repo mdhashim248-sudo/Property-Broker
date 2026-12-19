@@ -2,8 +2,8 @@
     <string name="app_name">Property Broker</string>
     <string name="tagline_subtitle">Verified Buy, Sale &amp; Rent Vault</string>
     <string name="sign_in_with_google">Sign in with Google</string>
-    <string name="unlock_pass_label">Get 7-Day Premium (₹999)</string>
-    <string name="unlock_single_label">Unlock Contact (₹1,000)</string>
+    <string name="unlock_pass_label">Get 1-Month Buyer Pass (₹999)</string>
+    <string name="unlock_single_label">Add 10 Contacts (₹499)</string>
     <string name="security_badge_label">Zero-Trust PII Vault</string>
     <string name="logout">Sign Out</string>
     <string name="menu_home">Home</string>
@@ -72,10 +72,12 @@
     <string name="pincode_fetching">Fetching City &amp; State…</string>
     <string name="pincode_not_found">Pin code not found — you can enter City &amp; State manually.</string>
     <string name="pincode_lookup_cd">Fetch city and state</string>
-    <string name="watch_walkthrough_video">Watch Walkthrough Video</string>
-    <string name="loading_video">Loading video…</string>
+    <string name="watch_walkthrough_video">Play in any video player on your phone</string>
+    <string name="loading_video">Preparing video…</string>
     <string name="video_unavailable">Walkthrough video could not be loaded on this device.</string>
     <string name="property_walkthrough_title">Property Walkthrough Video</string>
+    <string name="choose_video_player">Open Video With</string>
+    <string name="open_in_video_player">Open in Video Player</string>
     <string name="close_viewer_cd">Close viewer</string>
     <string name="prev_photo_cd">Previous photo</string>
     <string name="next_photo_cd">Next photo</string>
@@ -92,7 +94,7 @@
     <string name="map_locked_subtitle">Buy the ₹999 1-Month Buyer Pass to view exact map locations and unlock up to 10 verified owner contacts.</string>
     <string name="account_suspended_title">Account Suspended</string>
     <string name="account_suspended_message">Your Property Broker account has been suspended by an administrator. Access to listings, contacts, and chats is currently restricted.</string>
-    <string name="account_suspended_contact_support">Contact Support</string>
+    <string name="account_suspended_contact_support">Privacy Policy &amp; Support</string>
     <string name="account_suspended_icon_cd">Account suspended indicator</string>
     <string name="privacy_policy_url">https://mdhashim248-sudo.github.io/Property-Broker-Privacy/</string>
     <string name="menu_privacy_policy">Privacy Policy</string>
@@ -108,4 +110,14 @@
     <string name="ai_sorting_progress">AI is sorting details…</string>
     <string name="home_ai_paste_card_title">AI Auto-Add from WhatsApp</string>
     <string name="home_ai_paste_card_subtitle">Copy &amp; paste any property message — AI sorts all fields ready to save</string>
+    <string name="offline_banner_message">Offline mode — showing cached listings, photos &amp; chats. Changes will sync when back online.</string>
+    <string name="back_online_sync_message">Back online — syncing latest updates</string>
+    <string name="offline_cache_card_title">Offline Cache &amp; Storage</string>
+    <string name="offline_cache_card_subtitle">Listings, photos, chats, PIN codes, and watched videos are automatically cached on this device for offline access.</string>
+    <string name="offline_cache_clear_button">Clear Media Cache</string>
+    <string name="offline_cache_cleared_message">Offline media cache cleared.</string>
+    <string name="auto_compressor_badge">Auto High Compressor</string>
+    <string name="auto_compressor_hint">Large photos &amp; videos are automatically high-compressed for fast upload (up to 2 photos + 1 video).</string>
+    <string name="compressing_photos_status">High-compressing photos…</string>
+    <string name="compressing_video_status">High-compressing video… %1$d%%</string>
 </resources>

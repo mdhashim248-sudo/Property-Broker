@@ -5,19 +5,35 @@ import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.consumeWindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBars
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.CloudOff
+import androidx.compose.material3.Icon
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
@@ -27,8 +43,15 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.credentials.CredentialManager
 import androidx.lifecycle.ViewModelProvider.AndroidViewModelFactory.Companion.APPLICATION_KEY
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -43,7 +66,9 @@ import androidx.navigation.compose.rememberNavController
 import androidx.navigation.navArgument
 import com.example.data.ChatRepository
 import com.example.data.LocalNotificationStore
+import com.example.data.NetworkMonitor
 import com.example.data.NotificationDeepLink
+import com.example.data.OfflineCacheManager
 import com.example.data.PremiumSchedule
 import com.example.data.PropertyAlertMatcher
 import com.example.data.PropertyLocalNotifier
@@ -124,6 +149,8 @@ class MainActivity : ComponentActivity() {
     super.onCreate(savedInstanceState)
     // STEP 1: Configure Firebase App Check with launch intent before any UI, ViewModels, or Firebase operations
     configureAppCheck(this, intent)
+    // STEP 2: Enable persistent Firestore offline cache (100 MB) and Coil disk image cache (100 MB)
+    OfflineCacheManager.initialize(this)
     deepLinkFlow.value = PropertyLocalNotifier.extractDeepLink(intent)
     enableEdgeToEdge()
     setContent {
@@ -165,6 +192,7 @@ fun AppNavigation(
   val currentUser by authState.collectAsStateWithLifecycle(initialValue = auth?.currentUser)
   val user = currentUser
 
+  var suspendedLockedEmail by remember { mutableStateOf<String?>(null) }
   var pendingSignUpName by remember { mutableStateOf<String?>(null) }
   var pendingSignUpPhone by remember { mutableStateOf<String?>(null) }
   var pendingSignUpCity by remember { mutableStateOf<String?>(null) }
@@ -176,7 +204,16 @@ fun AppNavigation(
   val gateScope = rememberCoroutineScope()
   val gateCredentialManager = remember(context) { CredentialManager.create(context) }
 
-  if (user == null) {
+  if (suspendedLockedEmail != null) {
+    SuspendedAccountScreen(
+      userEmail = suspendedLockedEmail.orEmpty(),
+      onSignOut = {
+        suspendedLockedEmail = null
+        notificationStore.resetWatchBaselines()
+        signOutUser(gateCredentialManager, gateScope)
+      },
+    )
+  } else if (user == null) {
     AuthScreen(
       initialReferralCode = referralInstallStore.getPendingReferralCode(),
       onAuthSuccess = { name, phone, refCode, city, stateName, pinCode ->
@@ -231,6 +268,15 @@ fun AppNavigation(
           referralInstallStore = referralInstallStore,
           pendingDeepLink = pendingDeepLink,
           onConsumeDeepLink = onConsumeDeepLink,
+          onSuspendedLock = { email ->
+            suspendedLockedEmail = email
+            notificationStore.resetWatchBaselines()
+            pendingSignUpName = null
+            pendingSignUpPhone = null
+            pendingSignUpCity = null
+            pendingSignUpState = null
+            pendingSignUpPinCode = null
+          },
           onSignOutCleanup = {
             notificationStore.resetWatchBaselines()
             pendingSignUpName = null
@@ -258,6 +304,7 @@ private fun AuthenticatedShell(
   referralInstallStore: ReferralInstallStore,
   pendingDeepLink: NotificationDeepLink?,
   onConsumeDeepLink: () -> Unit,
+  onSuspendedLock: (String) -> Unit,
   onSignOutCleanup: () -> Unit,
 ) {
   val context = LocalContext.current
@@ -271,8 +318,7 @@ private fun AuthenticatedShell(
         viewModelFactory {
           initializer {
             val app = checkNotNull(this[APPLICATION_KEY])
-            val databaseId = app.getString(R.string.firestore_database_id)
-            val db = FirebaseFirestore.getInstance(databaseId)
+            val db = OfflineCacheManager.getConfiguredFirestore(app)
             MarketplaceViewModel(
               propertyRepository = PropertyRepository(db),
               chatRepository = ChatRepository(db),
@@ -298,15 +344,14 @@ private fun AuthenticatedShell(
   val userProfile by marketplaceViewModel.userProfile.collectAsStateWithLifecycle()
   val activePropertiesState by
     marketplaceViewModel.activePropertiesState.collectAsStateWithLifecycle()
-  val myPropertiesState by
-    marketplaceViewModel.myPropertiesState.collectAsStateWithLifecycle()
   val filteredPropertiesState by
     marketplaceViewModel.filteredPropertiesState.collectAsStateWithLifecycle()
+  val hasMoreActiveProperties by
+    marketplaceViewModel.hasMoreActiveProperties.collectAsStateWithLifecycle()
+  val isLoadingMoreProperties by
+    marketplaceViewModel.isLoadingMoreProperties.collectAsStateWithLifecycle()
   val favoriteIds by marketplaceViewModel.favoriteIds.collectAsStateWithLifecycle()
-  val unlockedIds by marketplaceViewModel.unlockedPropertyIds.collectAsStateWithLifecycle()
   val membership by marketplaceViewModel.membership.collectAsStateWithLifecycle()
-  val myReferralCodeInfo by marketplaceViewModel.myReferralCodeInfo.collectAsStateWithLifecycle()
-  val myReferrals by marketplaceViewModel.myReferrals.collectAsStateWithLifecycle()
   val myChatsState by marketplaceViewModel.myChatsState.collectAsStateWithLifecycle()
   val filter by marketplaceViewModel.filter.collectAsStateWithLifecycle()
   val actionBanner by marketplaceViewModel.actionBanner.collectAsStateWithLifecycle()
@@ -323,13 +368,6 @@ private fun AuthenticatedShell(
   val showPremiumOption = remember { PremiumSchedule.isPaymentSystemLive() }
   val activeAlertCount by remember { derivedStateOf { savedAlerts.count { it.enabled } } }
   val unreadAlertCount by remember { derivedStateOf { recentAlerts.count { !it.isRead } } }
-  val myListingsCount by remember {
-    derivedStateOf { (myPropertiesState as? UiState.Success)?.data?.size ?: 0 }
-  }
-  val myReferralInstallCount =
-    remember(myReferralCodeInfo, myReferrals) {
-      maxOf(myReferralCodeInfo?.installCount ?: 0L, myReferrals.size.toLong())
-    }
 
   val aiViewModel: PropertyAiViewModel = viewModel(key = "${user.uid}_ai_vm")
   var homeSearchQuery by remember { mutableStateOf("") }
@@ -404,8 +442,13 @@ private fun AuthenticatedShell(
   val userEmail = user.email ?: ""
 
   val performSignOut: () -> Unit = {
-    onSignOutCleanup()
-    signOutUser(credentialManager, scope)
+    scope.launch {
+      PremiumSchedule.resetServerTimeSync()
+      OfflineCacheManager.clearMediaCache(context)
+      runCatching { OfflineCacheManager.getConfiguredFirestore(context).clearPersistence() }
+      onSignOutCleanup()
+      signOutUser(credentialManager, scope)
+    }
   }
 
   val performDeleteAccount: () -> Unit = {
@@ -416,22 +459,23 @@ private fun AuthenticatedShell(
         if (dataResult.isFailure) {
           isDeletingAccount = false
           marketplaceViewModel.showMessage(
-            dataResult.exceptionOrNull()?.localizedMessage
-              ?: "Unable to delete account data. Please try again."
+            "Unable to delete account data right now. Please try again."
           )
           return@launch
         }
         notificationStore.clearHistory()
         notificationStore.resetWatchBaselines()
         termsAcceptanceStore.clearAcceptance(user.uid)
+        OfflineCacheManager.clearMediaCache(context)
+        runCatching { OfflineCacheManager.getConfiguredFirestore(context).clearPersistence() }
         val authResult = deleteAuthenticatedFirebaseAccount(credentialManager)
         isDeletingAccount = false
         if (authResult.isSuccess) {
+          PremiumSchedule.resetServerTimeSync()
           onSignOutCleanup()
         } else {
           marketplaceViewModel.showMessage(
-            authResult.exceptionOrNull()?.localizedMessage
-              ?: "Please sign out and sign in again to complete account deletion."
+            "Please sign out and sign in again to complete account deletion."
           )
         }
       }
@@ -439,6 +483,13 @@ private fun AuthenticatedShell(
   }
 
   if (userProfile?.isSuspended == true) {
+    LaunchedEffect(user.uid, userProfile?.isSuspended) {
+      PremiumSchedule.resetServerTimeSync()
+      OfflineCacheManager.clearMediaCache(context)
+      runCatching { OfflineCacheManager.getConfiguredFirestore(context).clearPersistence() }
+      onSuspendedLock(userEmail)
+      signOutUser(credentialManager, scope)
+    }
     SuspendedAccountScreen(
       userEmail = userEmail,
       onSignOut = performSignOut,
@@ -446,12 +497,68 @@ private fun AuthenticatedShell(
     return
   }
 
+  val isOnlineFlow = remember(context) { NetworkMonitor.observeIsOnline(context) }
+  val isOnline by
+    isOnlineFlow.collectAsStateWithLifecycle(
+      initialValue = remember(context) { NetworkMonitor.isCurrentlyOnline(context) }
+    )
+  var wasOffline by remember { mutableStateOf(false) }
+  val backOnlineMessage = stringResource(R.string.back_online_sync_message)
+
+  LaunchedEffect(isOnline) {
+    if (!isOnline) {
+      wasOffline = true
+    } else if (wasOffline) {
+      wasOffline = false
+      snackbarHostState.showSnackbar(backOnlineMessage)
+    }
+  }
+
   Scaffold(
     contentWindowInsets = WindowInsets(0, 0, 0, 0),
     snackbarHost = { SnackbarHost(snackbarHostState) },
   ) { innerPadding ->
-    Box(modifier = Modifier.fillMaxSize().padding(innerPadding)) {
-      NavHost(
+    Column(modifier = Modifier.fillMaxSize().padding(innerPadding)) {
+      AnimatedVisibility(
+        visible = !isOnline,
+        enter = expandVertically() + fadeIn(),
+        exit = shrinkVertically() + fadeOut(),
+      ) {
+        Row(
+          verticalAlignment = Alignment.CenterVertically,
+          horizontalArrangement = Arrangement.spacedBy(8.dp),
+          modifier =
+            Modifier.fillMaxWidth()
+              .background(Color(0xFF1E293B))
+              .statusBarsPadding()
+              .padding(horizontal = 16.dp, vertical = 8.dp)
+              .testTag("offline_mode_banner"),
+        ) {
+          Icon(
+            imageVector = Icons.Filled.CloudOff,
+            contentDescription = null,
+            tint = Color(0xFFFBBF24),
+            modifier = Modifier.size(16.dp),
+          )
+          Text(
+            text = stringResource(R.string.offline_banner_message),
+            color = Color.White,
+            fontSize = 12.sp,
+            fontWeight = FontWeight.Medium,
+            lineHeight = 16.sp,
+          )
+        }
+      }
+      Box(
+        modifier =
+          Modifier.weight(1f)
+            .fillMaxWidth()
+            .then(
+              if (!isOnline) Modifier.consumeWindowInsets(WindowInsets.statusBars)
+              else Modifier
+            )
+      ) {
+        NavHost(
         navController = navController,
         startDestination = Routes.HOME,
         enterTransition = {
@@ -594,6 +701,8 @@ private fun AuthenticatedShell(
               else -> "Buy Properties"
             }
 
+          val unlockedIds by marketplaceViewModel.unlockedPropertyIds.collectAsStateWithLifecycle()
+
           ExplorePropertiesScreen(
             screenTitle = screenTitle,
             canAddProperty = canAdd,
@@ -605,6 +714,9 @@ private fun AuthenticatedShell(
             unlockedIds = unlockedIds,
             membership = membership,
             currentUserId = user.uid,
+            hasMore = hasMoreActiveProperties,
+            isLoadingMore = isLoadingMoreProperties,
+            onLoadMore = marketplaceViewModel::loadMoreActiveProperties,
             onBack = { navController.popBackStack() },
             onSearchChange = marketplaceViewModel::updateSearchQuery,
             onListingTypeChange = marketplaceViewModel::setListingTypeFilter,
@@ -678,13 +790,14 @@ private fun AuthenticatedShell(
             defaultEmail = userEmail,
             isSubmitting = isSubmitting,
             requiresPremiumGate = requiresGate,
+            membership = membership,
             smartParseState = smartParseState,
             expandAiSmartPaste = expandAiPaste,
             onParseSmartText = smartParseViewModel::parseRawPropertyText,
             onResetSmartParse = smartParseViewModel::resetState,
-            onPayListingFee = { refCode, onPaidSuccess ->
+            onPayListingFee = { selectedType, refCode, onPaidSuccess ->
               marketplaceViewModel.purchaseListingCredit(
-                listingType = listingType,
+                listingType = selectedType,
                 referenceCode = refCode,
                 onSuccess = { onPaidSuccess() },
               )
@@ -768,8 +881,7 @@ private fun AuthenticatedShell(
                 viewModelFactory {
                   initializer {
                     val app = checkNotNull(this[APPLICATION_KEY])
-                    val databaseId = app.getString(R.string.firestore_database_id)
-                    val db = FirebaseFirestore.getInstance(databaseId)
+                    val db = OfflineCacheManager.getConfiguredFirestore(app)
                     PropertyDetailViewModel(
                       propertyRepository = PropertyRepository(db),
                       chatRepository = ChatRepository(db),
@@ -812,8 +924,7 @@ private fun AuthenticatedShell(
                 viewModelFactory {
                   initializer {
                     val app = checkNotNull(this[APPLICATION_KEY])
-                    val databaseId = app.getString(R.string.firestore_database_id)
-                    val db = FirebaseFirestore.getInstance(databaseId)
+                    val db = OfflineCacheManager.getConfiguredFirestore(app)
                     ChatViewModel(
                       chatRepository = ChatRepository(db),
                       currentUserId = user.uid,
@@ -875,6 +986,19 @@ private fun AuthenticatedShell(
         }
 
         composable(Routes.PROFILE) {
+          val myPropertiesState by
+            marketplaceViewModel.myPropertiesState.collectAsStateWithLifecycle()
+          val unlockedIds by marketplaceViewModel.unlockedPropertyIds.collectAsStateWithLifecycle()
+          val myReferralCodeInfo by
+            marketplaceViewModel.myReferralCodeInfo.collectAsStateWithLifecycle()
+          val myReferrals by marketplaceViewModel.myReferrals.collectAsStateWithLifecycle()
+          val myListingsCount by remember(myPropertiesState) {
+            derivedStateOf { (myPropertiesState as? UiState.Success)?.data?.size ?: 0 }
+          }
+          val myReferralInstallCount =
+            remember(myReferralCodeInfo, myReferrals) {
+              maxOf(myReferralCodeInfo?.installCount ?: 0L, myReferrals.size.toLong())
+            }
           ProfileScreen(
             displayName = displayName,
             email = userEmail,
@@ -911,6 +1035,8 @@ private fun AuthenticatedShell(
         }
 
         composable(Routes.MY_PROPERTIES) {
+          val myPropertiesState by
+            marketplaceViewModel.myPropertiesState.collectAsStateWithLifecycle()
           MyPropertiesScreen(
             myPropertiesState = myPropertiesState,
             isPremiumActive = isPremiumActive,
@@ -938,6 +1064,9 @@ private fun AuthenticatedShell(
         }
 
         composable(Routes.REFERRALS) {
+          val myReferralCodeInfo by
+            marketplaceViewModel.myReferralCodeInfo.collectAsStateWithLifecycle()
+          val myReferrals by marketplaceViewModel.myReferrals.collectAsStateWithLifecycle()
           ReferralScreen(
             myReferralCode = userProfile?.referralCode.orEmpty(),
             referredByCode = userProfile?.referredByCode.orEmpty(),
@@ -1000,6 +1129,7 @@ private fun AuthenticatedShell(
             onSignOut = performSignOut,
           )
         }
+      }
       }
     }
   }

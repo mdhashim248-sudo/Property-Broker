@@ -26,6 +26,8 @@ import com.google.firebase.firestore.DocumentSnapshot
 import com.google.firebase.firestore.FieldValue
 import com.google.firebase.firestore.FirebaseFirestore
 import com.google.firebase.firestore.FirebaseFirestoreException
+import com.google.firebase.firestore.Query
+import com.google.firebase.firestore.Source
 import com.google.firebase.firestore.snapshots
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.Flow
@@ -33,7 +35,7 @@ import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.tasks.await
-import java.util.UUID
+import java.security.SecureRandom
 
 class PropertyRepository(
   private val db: FirebaseFirestore,
@@ -41,11 +43,7 @@ class PropertyRepository(
 ) {
   constructor(
     context: Context
-  ) : this(
-    FirebaseFirestore.getInstance(
-      context.applicationContext.getString(R.string.firestore_database_id)
-    )
-  )
+  ) : this(OfflineCacheManager.getConfiguredFirestore(context))
 
   private fun requireUserId(): String =
     auth.currentUser?.uid
@@ -77,7 +75,7 @@ class PropertyRepository(
           ?: user.email?.substringBefore("@")?.take(80)
           ?: "Verified Member"
 
-      val cleanAppVersion = appVersion.trim().ifEmpty { "6.0" }.take(32)
+      val cleanAppVersion = appVersion.trim().ifEmpty { BuildConfig.VERSION_NAME }.take(32)
       val cleanAppVersionCode = appVersionCode.coerceIn(0L, 1_000_000L)
       val existingCity = existingSnap.getString("city")?.trim().orEmpty()
       val existingState = existingSnap.getString("state")?.trim().orEmpty()
@@ -200,18 +198,15 @@ class PropertyRepository(
 
   private suspend fun allocateUniqueReferralCode(uid: String, ownerName: String): String {
     val alphabet = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
-    repeat(6) { attempt ->
-      val seed = "$uid-$attempt-${System.nanoTime()}"
-      val hashBytes = seed.hashCode().toUInt().toString(16).uppercase()
+    val secureRandom = SecureRandom()
+    repeat(8) {
       val randomSuffix =
         buildString {
-          repeat(6) { idx ->
-            val pick = ((seed.hashCode() ushr (idx * 5)) xor (UUID.randomUUID().hashCode()))
-            val ch = alphabet[(pick and 0x7FFFFFFF) % alphabet.length]
-            append(ch)
+          repeat(6) {
+            append(alphabet[secureRandom.nextInt(alphabet.length)])
           }
         }
-      val candidate = "PB$randomSuffix".take(8)
+      val candidate = "PB$randomSuffix"
       val codeRef = db.collection("referral_codes").document(candidate)
       val snap = runCatching { codeRef.get().await() }.getOrNull()
       if (snap != null && !snap.exists()) {
@@ -233,7 +228,6 @@ class PropertyRepository(
           }.getOrDefault(false)
         if (written) return candidate
       }
-      hashBytes.length // keep local usage clean
     }
     val fallback = "PB${uid.uppercase().filter(Char::isLetterOrDigit).take(6).padEnd(6, '7')}"
     runCatching {
@@ -277,14 +271,14 @@ class PropertyRepository(
   fun observeMyReferrals(userId: String): Flow<List<ReferralInstallRecord>> =
     db.collection("referrals")
       .whereEqualTo("referrerUserId", userId)
+      .orderBy("createdAt", Query.Direction.DESCENDING)
+      .limit(50)
       .snapshots()
       .map { snap ->
-        snap
-          .toObjects(
-            ReferralInstallRecord::class.java,
-            DocumentSnapshot.ServerTimestampBehavior.ESTIMATE,
-          )
-          .sortedByDescending { it.createdAt?.seconds ?: 0L }
+        snap.toObjects(
+          ReferralInstallRecord::class.java,
+          DocumentSnapshot.ServerTimestampBehavior.ESTIMATE,
+        )
       }
       .catch { error ->
         logSnapshotErrorIfSignedIn(error, OperationType.LIST, "referrals", userId)
@@ -321,37 +315,35 @@ class PropertyRepository(
       }
 
       path = "referrals/$uid"
+      val referralRef = db.collection("referrals").document(uid)
+      val userRef = db.collection("users").document(uid)
       val installPayload =
         mapOf(
           "referredUserId" to uid,
           "referredUserName" to userName.trim().ifBlank { "Member" }.take(80),
-          "referredUserEmail" to userEmail.trim().take(160),
           "referrerUserId" to referrerId,
           "referralCode" to code,
           "createdAt" to FieldValue.serverTimestamp(),
         )
-      db.collection("referrals").document(uid).set(installPayload).await()
-
-      path = "referral_codes/$code"
-      codeRef
-        .update(
-          mapOf(
-            "installCount" to FieldValue.increment(1L),
-            "updatedAt" to FieldValue.serverTimestamp(),
+      // Atomic single-use attribution matching firestore.rules existsAfter/!exists lock
+      db.runBatch { batch ->
+          batch.set(referralRef, installPayload)
+          batch.update(
+            codeRef,
+            mapOf(
+              "installCount" to FieldValue.increment(1L),
+              "updatedAt" to FieldValue.serverTimestamp(),
+            ),
           )
-        )
-        .await()
-
-      path = "users/$uid"
-      db.collection("users")
-        .document(uid)
-        .update(
-          mapOf(
-            "referredByCode" to code,
-            "referredByUserId" to referrerId,
-            "updatedAt" to FieldValue.serverTimestamp(),
+          batch.update(
+            userRef,
+            mapOf(
+              "referredByCode" to code,
+              "referredByUserId" to referrerId,
+              "updatedAt" to FieldValue.serverTimestamp(),
+            ),
           )
-        )
+        }
         .await()
 
       Result.success(code)
@@ -368,6 +360,10 @@ class PropertyRepository(
       .document(userId)
       .snapshots()
       .map { snap ->
+        if (!snap.metadata.isFromCache && !snap.metadata.hasPendingWrites()) {
+          val serverTs = snap.getTimestamp("lastActiveAt") ?: snap.getTimestamp("updatedAt")
+          serverTs?.let { PremiumSchedule.syncServerTime(it.toDate().time) }
+        }
         val parsed =
           snap.toObject(UserProfile::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
         val suspendedFlag = snap.getBoolean("isSuspended") == true
@@ -469,17 +465,17 @@ class PropertyRepository(
     }
   }
 
-  fun observeActiveProperties(): Flow<List<PropertyListing>> = flow {
+  fun observeActiveProperties(pageSize: Long = DEFAULT_PAGE_SIZE): Flow<List<PropertyListing>> = flow {
     val uid = requireUserId()
     val path = "properties"
     emit(emptyList())
     db.collection(path)
       .whereEqualTo("status", ListingStatus.ACTIVE.name)
+      .orderBy("createdAt", Query.Direction.DESCENDING)
+      .limit(pageSize.coerceIn(1L, 100L))
       .snapshots()
       .map { snap ->
-        snap
-          .toObjects(PropertyListing::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
-          .sortedByDescending { it.createdAt?.seconds ?: 0L }
+        snap.toObjects(PropertyListing::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
       }
       .catch { error ->
         logSnapshotErrorIfSignedIn(error, OperationType.LIST, path, uid)
@@ -488,14 +484,41 @@ class PropertyRepository(
       .collect { emit(it) }
   }
 
+  suspend fun fetchActivePropertiesPage(
+    lastVisible: DocumentSnapshot?,
+    pageSize: Long = DEFAULT_PAGE_SIZE,
+  ): Result<Pair<List<PropertyListing>, DocumentSnapshot?>> {
+    val path = "properties"
+    return try {
+      requireUserId()
+      var q: Query =
+        db.collection(path)
+          .whereEqualTo("status", ListingStatus.ACTIVE.name)
+          .orderBy("createdAt", Query.Direction.DESCENDING)
+          .limit(pageSize.coerceIn(1L, 100L))
+      if (lastVisible != null) {
+        q = q.startAfter(lastVisible)
+      }
+      val snap = q.get().await()
+      val items =
+        snap.toObjects(PropertyListing::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+      Result.success(items to snap.documents.lastOrNull())
+    } catch (e: CancellationException) {
+      throw e
+    } catch (e: Exception) {
+      handleFirestoreError(e, OperationType.LIST, path)
+      Result.failure(e)
+    }
+  }
+
   fun observeMyProperties(userId: String): Flow<List<PropertyListing>> =
     db.collection("properties")
       .whereEqualTo("ownerId", userId)
+      .orderBy("createdAt", Query.Direction.DESCENDING)
+      .limit(50)
       .snapshots()
       .map { snap ->
-        snap
-          .toObjects(PropertyListing::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
-          .sortedByDescending { it.createdAt?.seconds ?: 0L }
+        snap.toObjects(PropertyListing::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
       }
       .catch { error ->
         logSnapshotErrorIfSignedIn(error, OperationType.LIST, "properties", userId)
@@ -522,6 +545,7 @@ class PropertyRepository(
     db.collection("users")
       .document(userId)
       .collection("favorites")
+      .limit(100)
       .snapshots()
       .map { snap ->
         snap
@@ -575,6 +599,7 @@ class PropertyRepository(
     db.collection("users")
       .document(userId)
       .collection("unlocks")
+      .limit(100)
       .snapshots()
       .map { snap ->
         snap
@@ -594,6 +619,9 @@ class PropertyRepository(
       .document("membership")
       .snapshots()
       .map { snap ->
+        if (!snap.metadata.isFromCache && !snap.metadata.hasPendingWrites()) {
+          snap.getTimestamp("updatedAt")?.let { PremiumSchedule.syncServerTime(it.toDate().time) }
+        }
         snap.toObject(
           PremiumMembership::class.java,
           DocumentSnapshot.ServerTimestampBehavior.ESTIMATE,
@@ -657,8 +685,11 @@ class PropertyRepository(
           .map { it.trim().take(180_000) }
           .filter { it.isNotEmpty() }
           .take(PropertyMediaLimits.MAX_PHOTOS)
-      val cleanVideoChunks = videoChunks.map { it.trim() }.filter { it.isNotEmpty() }.take(20)
-      val safeMime = videoMimeType.trim().ifEmpty { "video/mp4" }.take(64)
+      val cleanVideoChunks = videoChunks.map { it.trim() }.filter { it.isNotEmpty() }.take(14)
+      val safeMime =
+        PropertyMediaEncoder.normalizeVideoMimeType(videoMimeType).let { m ->
+          if (m in setOf("video/mp4", "video/webm", "video/3gpp", "video/quicktime")) m else "video/mp4"
+        }
       val cleanVideo =
         if (cleanVideoChunks.isNotEmpty()) {
           PropertyMediaEncoder.buildFirestoreVideoLabel(cleanVideoChunks.size, safeMime)
@@ -715,7 +746,12 @@ class PropertyRepository(
       }
 
       val docRef = db.collection("properties").document()
+      val contactRef = docRef.collection("private").document("contact")
+      val memRef =
+        db.collection("users").document(uid).collection("private").document("membership")
       path = docRef.path
+
+      // Exact map coordinates are stored inside private/contact (protected by rules), never on public listing.
       val propertyPayload =
         mapOf(
           "ownerId" to uid,
@@ -735,10 +771,8 @@ class PropertyRepository(
           "hasVideo" to cleanVideo.isNotEmpty(),
           "videoLabel" to cleanVideo,
           "totalMediaBytes" to totalMediaBytes,
-          "verifiedListing" to true,
+          "verifiedListing" to false,
           "status" to ListingStatus.ACTIVE.name,
-          "latitude" to latitude,
-          "longitude" to longitude,
           "floor" to cleanFloor.takeIf { it.isNotEmpty() },
           "depositAmount" to if (listingType == ListingType.RENT) depositAmount else null,
           "monthlyRent" to if (listingType == ListingType.HEAVY_DEPOSIT) monthlyRent else null,
@@ -747,7 +781,43 @@ class PropertyRepository(
           "createdAt" to FieldValue.serverTimestamp(),
           "updatedAt" to FieldValue.serverTimestamp(),
         ).filterValues { it != null }
-      docRef.set(propertyPayload).await()
+
+      val contactPayload =
+        mapOf(
+          "ownerId" to uid,
+          "contactPhone" to cleanPhone,
+          "contactEmail" to cleanEmail.take(160),
+          "whatsappEnabled" to whatsappEnabled,
+          "latitude" to latitude,
+          "longitude" to longitude,
+          "createdAt" to FieldValue.serverTimestamp(),
+          "updatedAt" to FieldValue.serverTimestamp(),
+        ).filterValues { it != null }
+
+      // Atomic transaction: create property + private contact/GPS + consume 1 listing credit when live
+      db.runTransaction { tx ->
+          if (PremiumSchedule.isPaymentSystemLive()) {
+            val memSnap = tx.get(memRef)
+            val fieldName =
+              if (listingType == ListingType.SALE) "saleListingCredits" else "rentListingCredits"
+            val currentCredits = memSnap.getLong(fieldName) ?: 0L
+            check(currentCredits >= 1L) {
+              val feeInr = PremiumSchedule.requiredListingFeeInr(listingType)
+              "Verified ₹$feeInr UPI payment is required before saving this ${listingType.label} property."
+            }
+            tx.update(
+              memRef,
+              mapOf(
+                fieldName to (currentCredits - 1L),
+                "updatedAt" to FieldValue.serverTimestamp(),
+              ),
+            )
+          }
+          tx.set(docRef, propertyPayload)
+          tx.set(contactRef, contactPayload)
+          null
+        }
+        .await()
 
       if (cleanVideoChunks.isNotEmpty()) {
         val totalChunks = cleanVideoChunks.size
@@ -768,19 +838,6 @@ class PropertyRepository(
           chunkRef.set(chunkPayload).await()
         }
       }
-
-      val contactRef = docRef.collection("private").document("contact")
-      path = contactRef.path
-      val contactPayload =
-        mapOf(
-          "ownerId" to uid,
-          "contactPhone" to cleanPhone,
-          "contactEmail" to cleanEmail.take(160),
-          "whatsappEnabled" to whatsappEnabled,
-          "createdAt" to FieldValue.serverTimestamp(),
-          "updatedAt" to FieldValue.serverTimestamp(),
-        )
-      contactRef.set(contactPayload).await()
 
       // Backfill user's city/state profile if not yet recorded
       if (cleanCity.isNotEmpty() || cleanState.isNotEmpty()) {
@@ -806,30 +863,6 @@ class PropertyRepository(
         }
       }
 
-      // Consume 1 listing credit when the paid listing system is live
-      if (PremiumSchedule.isPaymentSystemLive()) {
-        runCatching {
-          val memRef =
-            db.collection("users").document(uid).collection("private").document("membership")
-          val memSnap = memRef.get().await()
-          if (memSnap.exists()) {
-            val fieldName =
-              if (listingType == ListingType.SALE) "saleListingCredits" else "rentListingCredits"
-            val currentCredits = memSnap.getLong(fieldName) ?: 0L
-            if (currentCredits > 0L) {
-              memRef
-                .update(
-                  mapOf(
-                    fieldName to (currentCredits - 1L).coerceAtLeast(0L),
-                    "updatedAt" to FieldValue.serverTimestamp(),
-                  )
-                )
-                .await()
-            }
-          }
-        }
-      }
-
       Result.success(docRef.id)
     } catch (e: CancellationException) {
       throw e
@@ -843,7 +876,14 @@ class PropertyRepository(
     val path = "properties/$propertyId/media"
     return try {
       requireUserId()
-      val snap = db.collection("properties").document(propertyId).collection("media").get().await()
+      val mediaQuery = db.collection("properties").document(propertyId).collection("media")
+      val snap =
+        try {
+          mediaQuery.get().await()
+        } catch (networkErr: Exception) {
+          if (networkErr is CancellationException) throw networkErr
+          mediaQuery.get(Source.CACHE).await()
+        }
       val chunks =
         snap
           .toObjects(PropertyMediaChunk::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
@@ -881,13 +921,11 @@ class PropertyRepository(
     return try {
       requireUserId()
       val propRef = db.collection("properties").document(propertyId)
-      runCatching {
-        val mediaDocs = propRef.collection("media").get().await()
-        for (mediaDoc in mediaDocs.documents) {
-          runCatching { mediaDoc.reference.delete().await() }
-        }
+      val mediaDocs = propRef.collection("media").get().await()
+      for (mediaDoc in mediaDocs.documents) {
+        mediaDoc.reference.delete().await()
       }
-      runCatching { propRef.collection("private").document("contact").delete().await() }
+      propRef.collection("private").document("contact").delete().await()
       path = propRef.path
       propRef.delete().await()
       Result.success(Unit)
@@ -897,26 +935,6 @@ class PropertyRepository(
       handleFirestoreError(e, OperationType.DELETE, path)
       Result.failure(e)
     }
-  }
-
-  private suspend fun recordUpiPaymentReceipt(
-    userId: String,
-    purpose: PaymentPurpose,
-    referenceCode: String,
-  ) {
-    val payRef = db.collection("users").document(userId).collection("payments").document()
-    payRef
-      .set(
-        mapOf(
-          "userId" to userId,
-          "purpose" to purpose.name,
-          "amountInr" to purpose.amountInr,
-          "upiId" to UpiPaymentHelper.UPI_ID,
-          "referenceCode" to referenceCode.take(64),
-          "createdAt" to FieldValue.serverTimestamp(),
-        )
-      )
-      .await()
   }
 
   suspend fun purchaseBuyerPass999(
@@ -932,55 +950,83 @@ class PropertyRepository(
           ?: return Result.failure(
             IllegalArgumentException("Verified UPI transaction ID is required. Payment was not confirmed.")
           )
-      val now = System.currentTimeMillis()
+      val now = PremiumSchedule.currentServerTimeMillis()
       val expiresAt = now + (PremiumSchedule.BUYER_PASS_DURATION_DAYS * 24L * 60L * 60L * 1000L)
+      val payRef = db.collection("users").document(uid).collection("payments").document(refCode)
+      val consumedRef =
+        db.collection("users").document(uid).collection("consumed_payments").document(refCode)
+      val memRef =
+        db.collection("users").document(uid).collection("private").document("membership")
 
-      recordUpiPaymentReceipt(uid, PaymentPurpose.BUYER_PASS_999, refCode)
+      db.runTransaction { tx ->
+          val existingPay = tx.get(payRef)
+          check(!existingPay.exists()) { "This UPI transaction ID has already been redeemed." }
+          val existingConsumed = tx.get(consumedRef)
+          check(!existingConsumed.exists()) { "This UPI transaction ID has already been used." }
+          val existingSnap = tx.get(memRef)
+          val existingSaleCredits = existingSnap.getLong("saleListingCredits") ?: 0L
+          val existingRentCredits = existingSnap.getLong("rentListingCredits") ?: 0L
 
-      val docRef =
-        db.collection("users").document(userId).collection("private").document("membership")
-      val existingSnap = docRef.get().await()
-      val existingSaleCredits = existingSnap.getLong("saleListingCredits") ?: 0L
-      val existingRentCredits = existingSnap.getLong("rentListingCredits") ?: 0L
-      if (existingSnap.exists()) {
-        docRef
-          .update(
-            mapOf(
-              "planName" to "1-Month Buyer Pass (UPI)",
-              "amountPaid" to PremiumSchedule.BUYER_PASS_FEE_INR,
-              "premiumActive" to true,
-              "referenceCode" to refCode,
-              "expiresAtMillis" to expiresAt,
-              "contactQuotaLimit" to PremiumSchedule.MONTHLY_CONTACT_BASE_QUOTA,
-              "contactsUsed" to 0L,
-              "saleListingCredits" to existingSaleCredits,
-              "rentListingCredits" to existingRentCredits,
-              "cycleStartedAtMillis" to now,
-              "updatedAt" to FieldValue.serverTimestamp(),
-            )
-          )
-          .await()
-      } else {
-        docRef
-          .set(
+          tx.set(
+            payRef,
             mapOf(
               "userId" to uid,
-              "planName" to "1-Month Buyer Pass (UPI)",
-              "amountPaid" to PremiumSchedule.BUYER_PASS_FEE_INR,
-              "premiumActive" to true,
+              "purpose" to PaymentPurpose.BUYER_PASS_999.name,
+              "amountInr" to PaymentPurpose.BUYER_PASS_999.amountInr,
+              "upiId" to UpiPaymentHelper.UPI_ID,
               "referenceCode" to refCode,
-              "expiresAtMillis" to expiresAt,
-              "contactQuotaLimit" to PremiumSchedule.MONTHLY_CONTACT_BASE_QUOTA,
-              "contactsUsed" to 0L,
-              "saleListingCredits" to 0L,
-              "rentListingCredits" to 0L,
-              "cycleStartedAtMillis" to now,
-              "activatedAt" to FieldValue.serverTimestamp(),
-              "updatedAt" to FieldValue.serverTimestamp(),
-            )
+              "createdAt" to FieldValue.serverTimestamp(),
+            ),
           )
-          .await()
-      }
+          tx.set(
+            consumedRef,
+            mapOf(
+              "userId" to uid,
+              "referenceCode" to refCode,
+              "purpose" to PaymentPurpose.BUYER_PASS_999.name,
+              "consumedAt" to FieldValue.serverTimestamp(),
+            ),
+          )
+          if (existingSnap.exists()) {
+            tx.update(
+              memRef,
+              mapOf(
+                "planName" to "1-Month Buyer Pass (UPI)",
+                "amountPaid" to PremiumSchedule.BUYER_PASS_FEE_INR,
+                "premiumActive" to true,
+                "referenceCode" to refCode,
+                "expiresAtMillis" to expiresAt,
+                "contactQuotaLimit" to PremiumSchedule.MONTHLY_CONTACT_BASE_QUOTA,
+                "contactsUsed" to 0L,
+                "saleListingCredits" to existingSaleCredits,
+                "rentListingCredits" to existingRentCredits,
+                "cycleStartedAtMillis" to now,
+                "updatedAt" to FieldValue.serverTimestamp(),
+              ),
+            )
+          } else {
+            tx.set(
+              memRef,
+              mapOf(
+                "userId" to uid,
+                "planName" to "1-Month Buyer Pass (UPI)",
+                "amountPaid" to PremiumSchedule.BUYER_PASS_FEE_INR,
+                "premiumActive" to true,
+                "referenceCode" to refCode,
+                "expiresAtMillis" to expiresAt,
+                "contactQuotaLimit" to PremiumSchedule.MONTHLY_CONTACT_BASE_QUOTA,
+                "contactsUsed" to 0L,
+                "saleListingCredits" to 0L,
+                "rentListingCredits" to 0L,
+                "cycleStartedAtMillis" to now,
+                "activatedAt" to FieldValue.serverTimestamp(),
+                "updatedAt" to FieldValue.serverTimestamp(),
+              ),
+            )
+          }
+          null
+        }
+        .await()
       Result.success(refCode)
     } catch (e: CancellationException) {
       throw e
@@ -1003,35 +1049,64 @@ class PropertyRepository(
           ?: return Result.failure(
             IllegalArgumentException("Verified UPI transaction ID is required. Payment was not confirmed.")
           )
-      val docRef =
-        db.collection("users").document(userId).collection("private").document("membership")
-      val existingSnap = docRef.get().await()
-      val existing =
-        existingSnap.toObject(
-          PremiumMembership::class.java,
-          DocumentSnapshot.ServerTimestampBehavior.ESTIMATE,
-        )
-      if (existing == null || !existing.isBuyerPassActive()) {
-        return Result.failure(
-          IllegalStateException("Activate the ₹999 1-Month Buyer Pass before purchasing extra contacts.")
-        )
-      }
+      val payRef = db.collection("users").document(uid).collection("payments").document(refCode)
+      val consumedRef =
+        db.collection("users").document(uid).collection("consumed_payments").document(refCode)
+      val memRef =
+        db.collection("users").document(uid).collection("private").document("membership")
 
-      recordUpiPaymentReceipt(uid, PaymentPurpose.EXTRA_CONTACTS_499, refCode)
+      db.runTransaction { tx ->
+          check(!tx.get(payRef).exists() && !tx.get(consumedRef).exists()) {
+            "This UPI transaction ID has already been redeemed."
+          }
+          val existingSnap = tx.get(memRef)
+          val existing =
+            existingSnap.toObject(
+              PremiumMembership::class.java,
+              DocumentSnapshot.ServerTimestampBehavior.ESTIMATE,
+            )
+          check(
+            existing != null &&
+              existing.isBuyerPassActive(PremiumSchedule.currentServerTimeMillis())
+          ) {
+            "Activate the ₹999 1-Month Buyer Pass before purchasing extra contacts."
+          }
+          val nextLimit =
+            (existing.effectiveQuotaLimit() + PremiumSchedule.EXTRA_CONTACTS_PACK_SIZE).coerceAtMost(1000L)
+          val nextTotalPaid =
+            (existing.amountPaid + PremiumSchedule.EXTRA_CONTACTS_TOPUP_INR).coerceAtMost(100_000L)
 
-      val nextLimit =
-        (existing.effectiveQuotaLimit() + PremiumSchedule.EXTRA_CONTACTS_PACK_SIZE).coerceAtMost(1000L)
-      val nextTotalPaid =
-        (existing.amountPaid + PremiumSchedule.EXTRA_CONTACTS_TOPUP_INR).coerceAtMost(100_000L)
-      docRef
-        .update(
-          mapOf(
-            "contactQuotaLimit" to nextLimit,
-            "amountPaid" to nextTotalPaid,
-            "referenceCode" to refCode,
-            "updatedAt" to FieldValue.serverTimestamp(),
+          tx.set(
+            payRef,
+            mapOf(
+              "userId" to uid,
+              "purpose" to PaymentPurpose.EXTRA_CONTACTS_499.name,
+              "amountInr" to PaymentPurpose.EXTRA_CONTACTS_499.amountInr,
+              "upiId" to UpiPaymentHelper.UPI_ID,
+              "referenceCode" to refCode,
+              "createdAt" to FieldValue.serverTimestamp(),
+            ),
           )
-        )
+          tx.set(
+            consumedRef,
+            mapOf(
+              "userId" to uid,
+              "referenceCode" to refCode,
+              "purpose" to PaymentPurpose.EXTRA_CONTACTS_499.name,
+              "consumedAt" to FieldValue.serverTimestamp(),
+            ),
+          )
+          tx.update(
+            memRef,
+            mapOf(
+              "contactQuotaLimit" to nextLimit,
+              "amountPaid" to nextTotalPaid,
+              "referenceCode" to refCode,
+              "updatedAt" to FieldValue.serverTimestamp(),
+            ),
+          )
+          null
+        }
         .await()
       Result.success(refCode)
     } catch (e: CancellationException) {
@@ -1059,50 +1134,76 @@ class PropertyRepository(
           ?: return Result.failure(
             IllegalArgumentException("Verified UPI transaction ID is required. Payment was not confirmed.")
           )
+      val payRef = db.collection("users").document(uid).collection("payments").document(refCode)
+      val consumedRef =
+        db.collection("users").document(uid).collection("consumed_payments").document(refCode)
+      val memRef =
+        db.collection("users").document(uid).collection("private").document("membership")
 
-      recordUpiPaymentReceipt(uid, purpose, refCode)
-
-      val docRef =
-        db.collection("users").document(userId).collection("private").document("membership")
-      val existingSnap = docRef.get().await()
-      if (existingSnap.exists()) {
-        val currentSale = existingSnap.getLong("saleListingCredits") ?: 0L
-        val currentRent = existingSnap.getLong("rentListingCredits") ?: 0L
-        val nextSale = if (listingType == ListingType.SALE) (currentSale + 1L).coerceAtMost(100L) else currentSale
-        val nextRent = if (listingType != ListingType.SALE) (currentRent + 1L).coerceAtMost(100L) else currentRent
-        val currentPaid = existingSnap.getLong("amountPaid") ?: 0L
-        docRef
-          .update(
-            mapOf(
-              "saleListingCredits" to nextSale,
-              "rentListingCredits" to nextRent,
-              "amountPaid" to (currentPaid + purpose.amountInr).coerceAtMost(100_000L),
-              "referenceCode" to refCode,
-              "updatedAt" to FieldValue.serverTimestamp(),
-            )
-          )
-          .await()
-      } else {
-        docRef
-          .set(
+      db.runTransaction { tx ->
+          check(!tx.get(payRef).exists() && !tx.get(consumedRef).exists()) {
+            "This UPI transaction ID has already been redeemed."
+          }
+          val existingSnap = tx.get(memRef)
+          tx.set(
+            payRef,
             mapOf(
               "userId" to uid,
-              "planName" to purpose.title,
-              "amountPaid" to purpose.amountInr,
-              "premiumActive" to false,
+              "purpose" to purpose.name,
+              "amountInr" to purpose.amountInr,
+              "upiId" to UpiPaymentHelper.UPI_ID,
               "referenceCode" to refCode,
-              "expiresAtMillis" to 0L,
-              "contactQuotaLimit" to 0L,
-              "contactsUsed" to 0L,
-              "saleListingCredits" to if (listingType == ListingType.SALE) 1L else 0L,
-              "rentListingCredits" to if (listingType != ListingType.SALE) 1L else 0L,
-              "cycleStartedAtMillis" to System.currentTimeMillis(),
-              "activatedAt" to FieldValue.serverTimestamp(),
-              "updatedAt" to FieldValue.serverTimestamp(),
-            )
+              "createdAt" to FieldValue.serverTimestamp(),
+            ),
           )
-          .await()
-      }
+          tx.set(
+            consumedRef,
+            mapOf(
+              "userId" to uid,
+              "referenceCode" to refCode,
+              "purpose" to purpose.name,
+              "consumedAt" to FieldValue.serverTimestamp(),
+            ),
+          )
+          if (existingSnap.exists()) {
+            val currentPaid = existingSnap.getLong("amountPaid") ?: 0L
+            val updates =
+              mutableMapOf<String, Any>(
+                "amountPaid" to (currentPaid + purpose.amountInr).coerceAtMost(100_000L),
+                "referenceCode" to refCode,
+                "updatedAt" to FieldValue.serverTimestamp(),
+              )
+            if (listingType == ListingType.SALE) {
+              val currentSale = existingSnap.getLong("saleListingCredits") ?: 0L
+              updates["saleListingCredits"] = (currentSale + 1L).coerceAtMost(100L)
+            } else {
+              val currentRent = existingSnap.getLong("rentListingCredits") ?: 0L
+              updates["rentListingCredits"] = (currentRent + 1L).coerceAtMost(100L)
+            }
+            tx.update(memRef, updates)
+          } else {
+            tx.set(
+              memRef,
+              mapOf(
+                "userId" to uid,
+                "planName" to purpose.title,
+                "amountPaid" to purpose.amountInr,
+                "premiumActive" to false,
+                "referenceCode" to refCode,
+                "expiresAtMillis" to 0L,
+                "contactQuotaLimit" to 0L,
+                "contactsUsed" to 0L,
+                "saleListingCredits" to if (listingType == ListingType.SALE) 1L else 0L,
+                "rentListingCredits" to if (listingType != ListingType.SALE) 1L else 0L,
+                "cycleStartedAtMillis" to PremiumSchedule.currentServerTimeMillis(),
+                "activatedAt" to FieldValue.serverTimestamp(),
+                "updatedAt" to FieldValue.serverTimestamp(),
+              ),
+            )
+          }
+          null
+        }
+        .await()
       Result.success(refCode)
     } catch (e: CancellationException) {
       throw e
@@ -1116,64 +1217,58 @@ class PropertyRepository(
     userId: String,
     propertyId: String,
   ): Result<String> {
-    var path = "users/$userId/unlocks/$propertyId"
+    val path = "users/$userId/unlocks/$propertyId"
     return try {
       val uid = requireUserId()
       check(uid == userId) { "Refusing cross-user unlock write." }
       val unlockRef =
-        db.collection("users").document(userId).collection("unlocks").document(propertyId)
-      if (unlockRef.get().await().exists()) {
-        return Result.success("ALREADY-UNLOCKED")
-      }
-
+        db.collection("users").document(uid).collection("unlocks").document(propertyId)
       val memRef =
-        db.collection("users").document(userId).collection("private").document("membership")
-      val memSnap = memRef.get().await()
-      val membership =
-        memSnap.toObject(
-          PremiumMembership::class.java,
-          DocumentSnapshot.ServerTimestampBehavior.ESTIMATE,
-        )
-      if (membership == null || !membership.isBuyerPassActive()) {
-        return Result.failure(
-          IllegalStateException("Buy the ₹999 1-Month Buyer Pass to unlock owner contacts.")
-        )
-      }
-      val limit = membership.effectiveQuotaLimit()
-      val used = membership.contactsUsed
-      if (used >= limit) {
-        return Result.failure(
-          IllegalStateException(
-            "Monthly limit reached ($used/$limit contacts used). Pay ₹499 to add +10 more owner contacts."
-          )
-        )
-      }
+        db.collection("users").document(uid).collection("private").document("membership")
 
-      val refCode = "PASS-${used + 1}-OF-$limit"
-      unlockRef
-        .set(
-          mapOf(
-            "userId" to uid,
-            "propertyId" to propertyId,
-            "amountPaid" to 0L,
-            "paymentMethod" to PaymentMethod.PASS_QUOTA.name,
-            "referenceCode" to refCode,
-            "unlockedAt" to FieldValue.serverTimestamp(),
-          )
-        )
-        .await()
-
-      path = "users/$userId/private/membership"
-      memRef
-        .update(
-          mapOf(
-            "contactsUsed" to (used + 1L),
-            "updatedAt" to FieldValue.serverTimestamp(),
-          )
-        )
-        .await()
-
-      Result.success(refCode)
+      val resultRef =
+        db.runTransaction { tx ->
+            if (tx.get(unlockRef).exists()) {
+              return@runTransaction "ALREADY-UNLOCKED"
+            }
+            val memSnap = tx.get(memRef)
+            val membership =
+              memSnap.toObject(
+                PremiumMembership::class.java,
+                DocumentSnapshot.ServerTimestampBehavior.ESTIMATE,
+              )
+            val nowMillis = PremiumSchedule.currentServerTimeMillis()
+            check(membership != null && membership.isBuyerPassActive(nowMillis)) {
+              "Buy the ₹999 1-Month Buyer Pass to unlock owner contacts."
+            }
+            val limit = membership.effectiveQuotaLimit()
+            val used = membership.contactsUsed
+            check(used < limit) {
+              "Monthly limit reached ($used/$limit contacts used). Pay ₹499 to add +10 more owner contacts."
+            }
+            val refCode = "PASS-${used + 1}-OF-$limit"
+            tx.set(
+              unlockRef,
+              mapOf(
+                "userId" to uid,
+                "propertyId" to propertyId,
+                "amountPaid" to 0L,
+                "paymentMethod" to PaymentMethod.PASS_QUOTA.name,
+                "referenceCode" to refCode,
+                "unlockedAt" to FieldValue.serverTimestamp(),
+              ),
+            )
+            tx.update(
+              memRef,
+              mapOf(
+                "contactsUsed" to FieldValue.increment(1L),
+                "updatedAt" to FieldValue.serverTimestamp(),
+              ),
+            )
+            refCode
+          }
+          .await()
+      Result.success(resultRef)
     } catch (e: CancellationException) {
       throw e
     } catch (e: Exception) {
@@ -1191,13 +1286,18 @@ class PropertyRepository(
     val path = "properties/$propertyId/private/contact"
     return try {
       requireUserId()
-      val snap =
+      val contactRef =
         db.collection("properties")
           .document(propertyId)
           .collection("private")
           .document("contact")
-          .get()
-          .await()
+      val snap =
+        try {
+          contactRef.get().await()
+        } catch (networkErr: Exception) {
+          if (networkErr is CancellationException) throw networkErr
+          contactRef.get(Source.CACHE).await()
+        }
       Result.success(
         snap.toObject(
           PropertyContact::class.java,
@@ -1348,5 +1448,9 @@ class PropertyRepository(
     if (exceptionToLog != null && auth.currentUser?.uid == uid) {
       handleFirestoreError(exceptionToLog, op, path)
     }
+  }
+
+  companion object {
+    const val DEFAULT_PAGE_SIZE = 30L
   }
 }

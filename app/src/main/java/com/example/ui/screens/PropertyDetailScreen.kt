@@ -86,6 +86,8 @@ import com.example.BuildConfig
 import com.example.R
 import com.example.data.LocationResolver
 import com.example.data.PaymentPurpose
+import com.example.data.PlayableVideo
+import com.example.data.PropertyMediaEncoder
 import com.example.data.UiState
 import com.example.data.model.ListingStatus
 import com.example.data.model.ListingType
@@ -131,9 +133,27 @@ fun PropertyDetailScreen(
   val protectedContact by viewModel.protectedContact.collectAsStateWithLifecycle()
   val contactLoading by viewModel.contactLoading.collectAsStateWithLifecycle()
   val statusMessage by viewModel.statusMessage.collectAsStateWithLifecycle()
-  val playableVideoUri by viewModel.playableVideoUri.collectAsStateWithLifecycle()
+  val pendingExternalVideo by viewModel.pendingExternalVideo.collectAsStateWithLifecycle()
+  val inAppFallbackVideo by viewModel.inAppFallbackVideo.collectAsStateWithLifecycle()
   val videoLoading by viewModel.videoLoading.collectAsStateWithLifecycle()
   val context = LocalContext.current
+  val choosePlayerTitle = stringResource(R.string.choose_video_player)
+
+  LaunchedEffect(pendingExternalVideo) {
+    val video = pendingExternalVideo ?: return@LaunchedEffect
+    viewModel.consumePendingExternalVideo()
+    val launched =
+      PropertyMediaEncoder.openVideoInExternalPlayer(
+        context = context,
+        videoUri = video.uri,
+        mimeType = video.mimeType,
+        title = video.title,
+        chooserTitle = choosePlayerTitle,
+      )
+    if (!launched) {
+      viewModel.showInAppFallbackVideo(video)
+    }
+  }
 
   PropertyDetailContent(
     propertyState = propertyState,
@@ -143,7 +163,7 @@ fun PropertyDetailScreen(
     protectedContact = protectedContact,
     contactLoading = contactLoading,
     statusMessage = statusMessage,
-    playableVideoUri = playableVideoUri,
+    inAppFallbackVideo = inAppFallbackVideo,
     videoLoading = videoLoading,
     currentUserId = currentUserId,
     isFavorite = isFavorite,
@@ -154,6 +174,19 @@ fun PropertyDetailScreen(
     onBuyExtraContacts499 = viewModel::purchaseExtraContacts499,
     onUpdateListingStatus = viewModel::updateListingStatus,
     onWatchVideo = { property -> viewModel.loadWalkthroughVideo(context, property) },
+    onOpenFallbackVideoExternally = { video ->
+      val launched =
+        PropertyMediaEncoder.openVideoInExternalPlayer(
+          context = context,
+          videoUri = video.uri,
+          mimeType = video.mimeType,
+          title = video.title,
+          chooserTitle = choosePlayerTitle,
+        )
+      if (launched) {
+        viewModel.dismissVideoPlayer()
+      }
+    },
     onDismissVideo = viewModel::dismissVideoPlayer,
     onStartChat = { property ->
       viewModel.openChatWithOwner(
@@ -177,7 +210,7 @@ fun PropertyDetailContent(
   protectedContact: PropertyContact?,
   contactLoading: Boolean,
   statusMessage: String?,
-  playableVideoUri: Uri? = null,
+  inAppFallbackVideo: PlayableVideo? = null,
   videoLoading: Boolean = false,
   currentUserId: String,
   isFavorite: Boolean,
@@ -188,6 +221,7 @@ fun PropertyDetailContent(
   onBuyExtraContacts499: (String) -> Unit = {},
   onUpdateListingStatus: (ListingStatus) -> Unit = {},
   onWatchVideo: (PropertyListing) -> Unit = {},
+  onOpenFallbackVideoExternally: (PlayableVideo) -> Unit = {},
   onDismissVideo: () -> Unit = {},
   onStartChat: (PropertyListing) -> Unit,
   onDeleteProperty: (String) -> Unit,
@@ -720,7 +754,13 @@ fun PropertyDetailContent(
                       if (hasMapAccess) {
                         TextButton(
                           onClick = {
-                            val geo = LocationResolver.resolveCoordinates(property)
+                            val protectedGeo =
+                              protectedContact?.let { c ->
+                                val lat = c.latitude
+                                val lng = c.longitude
+                                if (lat != null && lng != null) com.example.data.GeoPoint(lat, lng) else null
+                              }
+                            val geo = protectedGeo ?: LocationResolver.resolveCoordinates(property)
                             val label = Uri.encode("${property.title} ($fullAddressText)")
                             val uri =
                               Uri.parse("geo:${geo.latitude},${geo.longitude}?q=${geo.latitude},${geo.longitude}($label)")
@@ -967,10 +1007,11 @@ fun PropertyDetailContent(
     )
   }
 
-  if (playableVideoUri != null && loadedProperty != null) {
+  if (inAppFallbackVideo != null && loadedProperty != null) {
     WalkthroughVideoPlayerDialog(
-      videoUri = playableVideoUri,
-      title = loadedProperty.title,
+      videoUri = inAppFallbackVideo.uri,
+      title = inAppFallbackVideo.title.ifBlank { loadedProperty.title },
+      onOpenInExternalPlayer = { onOpenFallbackVideoExternally(inAppFallbackVideo) },
       onDismiss = onDismissVideo,
     )
   }

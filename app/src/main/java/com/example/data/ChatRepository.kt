@@ -12,6 +12,7 @@ import com.google.firebase.firestore.DocumentSnapshot
 import com.google.firebase.firestore.FieldValue
 import com.google.firebase.firestore.FirebaseFirestore
 import com.google.firebase.firestore.FirebaseFirestoreException
+import com.google.firebase.firestore.Query
 import com.google.firebase.firestore.snapshots
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.Flow
@@ -25,11 +26,7 @@ class ChatRepository(
 ) {
   constructor(
     context: Context
-  ) : this(
-    FirebaseFirestore.getInstance(
-      context.applicationContext.getString(R.string.firestore_database_id)
-    )
-  )
+  ) : this(OfflineCacheManager.getConfiguredFirestore(context))
 
   private fun requireUserId(): String =
     auth.currentUser?.uid
@@ -38,11 +35,11 @@ class ChatRepository(
   fun observeMyChats(userId: String): Flow<List<PropertyChat>> =
     db.collection("chats")
       .whereArrayContains("participantUids", userId)
+      .orderBy("updatedAt", Query.Direction.DESCENDING)
+      .limit(50)
       .snapshots()
       .map { snap ->
-        snap
-          .toObjects(PropertyChat::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
-          .sortedByDescending { it.updatedAt?.seconds ?: 0L }
+        snap.toObjects(PropertyChat::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
       }
       .catch { error ->
         val firestoreError =
@@ -82,11 +79,13 @@ class ChatRepository(
       .document(chatId)
       .collection("messages")
       .whereArrayContains("participantUids", userId)
+      .orderBy("createdAt", Query.Direction.DESCENDING)
+      .limit(50)
       .snapshots()
       .map { snap ->
         snap
           .toObjects(ChatMessage::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
-          .sortedBy { it.createdAt?.seconds ?: Long.MAX_VALUE }
+          .reversed()
       }
       .catch { error ->
         val firestoreError =

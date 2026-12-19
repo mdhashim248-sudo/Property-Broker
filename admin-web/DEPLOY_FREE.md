@@ -12,7 +12,7 @@ This `admin-web/` folder is a **zero-build, static web app** directly connected 
    ```bash
    npm install -g firebase-tools
    ```
-2. Log in with your admin Google account (`md.hashim248@gmail.com`):
+2. Log in with your admin Google account (`your authorized Admin Google account`):
    ```bash
    firebase login
    ```
@@ -59,7 +59,7 @@ This project already includes the GitHub Pages workflow (`.github/workflows/depl
 1. Open [Firebase Console](https://console.firebase.google.com/project/gen-lang-client-0124044841/authentication/settings).
 2. Go to **Authentication → Settings → Authorized domains → Add domain**.
 3. Add **`<your-github-username>.github.io`** and click **Add**.
-4. Refresh your live GitHub Pages URL and sign in with **`md.hashim248@gmail.com`**.
+4. Refresh your live GitHub Pages URL and sign in with **`your authorized Admin Google account`**.
 
 ## Option 4: Cloudflare Pages (100% Free)
 1. Connect your GitHub repo on Cloudflare Pages.
@@ -69,5 +69,5 @@ This project already includes the GitHub Pages workflow (`.github/workflows/depl
 ---
 
 ## Admin Login Security
-- Only the verified Google account **`md.hashim248@gmail.com`** can read admin lists, view owner contact vaults, grant/revoke 7-Day Premium Passes, moderate chats, or edit `/app_config/settings`.
+- Only the verified Google account **`your authorized Admin Google account`** can read admin lists, view owner contact vaults, grant/revoke 7-Day Premium Passes, moderate chats, or edit `/app_config/settings`.
 - All other users are strictly blocked at the **Firestore Security Rules** layer (`firestore.rules`).

@@ -38,10 +38,11 @@
 -keep class com.google.firebase.appcheck.** { *; }
 -keep class coil.util.** { *; }
 
-# Strip verbose, debug, and info log calls in release builds for security, smoothness, and smaller DEX
+# Strip verbose, debug, info, and warn log calls in release builds for security, smoothness, and smaller DEX
 -assumenosideeffects class android.util.Log {
     public static boolean isLoggable(java.lang.String, int);
     public static int v(...);
     public static int d(...);
     public static int i(...);
+    public static int w(...);
 }

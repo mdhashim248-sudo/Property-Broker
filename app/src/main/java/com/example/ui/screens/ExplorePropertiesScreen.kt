@@ -114,6 +114,9 @@ fun ExplorePropertiesScreen(
   onOpenPropertyDetail: (String) -> Unit,
   onOpenPremium: () -> Unit = {},
   onAddProperty: () -> Unit,
+  hasMore: Boolean = false,
+  isLoadingMore: Boolean = false,
+  onLoadMore: () -> Unit = {},
 ) {
   var isMapView by remember(initialMapMode) { mutableStateOf(initialMapMode) }
   var showFilterDialog by remember { mutableStateOf(false) }
@@ -533,6 +536,37 @@ fun ExplorePropertiesScreen(
                       onToggleFavorite = { onToggleFavorite(property.id) },
                       onClick = { onOpenPropertyDetail(property.id) },
                     )
+                  }
+                  if (!isFavoritesScreen && hasMore && items.size >= 30) {
+                    item(key = "load_more_properties", contentType = { "load_more" }) {
+                      Button(
+                        onClick = onLoadMore,
+                        enabled = !isLoadingMore,
+                        shape = RoundedCornerShape(10.dp),
+                        colors =
+                          ButtonDefaults.buttonColors(
+                            containerColor = BrokerIndigo,
+                            contentColor = Color.White,
+                          ),
+                        modifier =
+                          Modifier.fillMaxWidth()
+                            .padding(vertical = 8.dp)
+                            .height(48.dp)
+                            .testTag("load_more_properties_button"),
+                      ) {
+                        if (isLoadingMore) {
+                          CircularProgressIndicator(
+                            color = Color.White,
+                            strokeWidth = 2.dp,
+                            modifier = Modifier.size(18.dp),
+                          )
+                          Spacer(Modifier.width(8.dp))
+                          Text("Loading more...")
+                        } else {
+                          Text("Load More Properties", fontWeight = FontWeight.SemiBold)
+                        }
+                      }
+                    }
                   }
                 }
               }
