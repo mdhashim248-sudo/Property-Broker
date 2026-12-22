@@ -154,6 +154,7 @@ object OfflineCacheManager {
       )
     }
 
+  @OptIn(coil.annotation.ExperimentalCoilApi::class)
   suspend fun clearMediaCache(context: Context): OfflineCacheStats =
     withContext(Dispatchers.IO) {
       val appContext = context.applicationContext

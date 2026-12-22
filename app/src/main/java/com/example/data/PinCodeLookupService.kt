@@ -114,16 +114,17 @@ object PinCodeLookupService {
     var conn: HttpURLConnection? = null
     return runCatching {
       val url = URL("https://api.postalpincode.in/pincode/$pin")
-      conn =
+      val httpConn =
         (url.openConnection() as HttpURLConnection).apply {
           requestMethod = "GET"
           connectTimeout = 5000
           readTimeout = 5000
           setRequestProperty("Accept", "application/json")
-          setRequestProperty("User-Agent", "PropertyBrokerAndroid/5.0")
+          setRequestProperty("User-Agent", "PropertyBrokerAndroid/9.1")
         }
-      if (conn?.responseCode != HttpURLConnection.HTTP_OK) return@runCatching null
-      val body = conn?.inputStream?.bufferedReader()?.use { it.readText() } ?: return@runCatching null
+      conn = httpConn
+      if (httpConn.responseCode != HttpURLConnection.HTTP_OK) return@runCatching null
+      val body = httpConn.inputStream?.bufferedReader()?.use { it.readText() } ?: return@runCatching null
       val rootArray = JSONArray(body)
       if (rootArray.length() == 0) return@runCatching null
       val entry = rootArray.optJSONObject(0) ?: return@runCatching null

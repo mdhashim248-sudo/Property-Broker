@@ -163,7 +163,7 @@ object LocationResolver {
         withContext(Dispatchers.IO) {
           runCatching {
             if (!Geocoder.isPresent()) return@runCatching null
-            val geocoder = Geocoder(context.applicationContext, Locale("en", "IN"))
+            val geocoder = Geocoder(context.applicationContext, Locale.forLanguageTag("en-IN"))
             val query = if (clean.lowercase(Locale.ROOT).contains("india")) clean else "$clean, India"
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
               suspendCancellableCoroutine<GeoPoint?> { cont ->

@@ -5,6 +5,11 @@ import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.tween
@@ -64,6 +69,8 @@ import androidx.navigation.compose.composable
 import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import androidx.navigation.navArgument
+import com.example.data.AppUpdateChecker
+import com.example.data.AppUpdateRequirement
 import com.example.data.ChatRepository
 import com.example.data.LocalNotificationStore
 import com.example.data.NetworkMonitor
@@ -90,6 +97,7 @@ import com.example.ui.screens.AuthScreen
 import com.example.ui.screens.ChatThreadScreen
 import com.example.ui.screens.ChatsListScreen
 import com.example.ui.screens.ExplorePropertiesScreen
+import com.example.ui.screens.ForceUpdateScreen
 import com.example.ui.screens.HeavyDepositOptionsScreen
 import com.example.ui.screens.HomeDashboardScreen
 import com.example.ui.screens.MyPropertiesScreen
@@ -107,6 +115,11 @@ import com.example.ui.viewmodel.MarketplaceViewModel
 import com.example.ui.viewmodel.PropertyAiViewModel
 import com.example.ui.viewmodel.PropertyDetailViewModel
 import com.example.ui.viewmodel.PropertySmartParseViewModel
+import com.google.android.play.core.appupdate.AppUpdateManager
+import com.google.android.play.core.appupdate.AppUpdateManagerFactory
+import com.google.android.play.core.appupdate.AppUpdateOptions
+import com.google.android.play.core.install.model.AppUpdateType
+import com.google.android.play.core.install.model.UpdateAvailability
 import com.google.firebase.Firebase
 import com.google.firebase.FirebaseApp
 import com.google.firebase.auth.FirebaseUser
@@ -144,6 +157,16 @@ private const val NAV_ANIM_DURATION_MS = 200
 
 class MainActivity : ComponentActivity() {
   private val deepLinkFlow = MutableStateFlow<NotificationDeepLink?>(null)
+  private var appUpdateManager: AppUpdateManager? = null
+  private var updateFlowActive = false
+  private val playUpdateLauncher =
+    registerForActivityResult(ActivityResultContracts.StartIntentSenderForResult()) { result ->
+      updateFlowActive = false
+      if (result.resultCode != RESULT_OK) {
+        // Re-check Play update status so an available immediate update stays enforced
+        checkPlayStoreImmediateUpdate(resumeOnly = true)
+      }
+    }
 
   override fun onCreate(savedInstanceState: Bundle?) {
     super.onCreate(savedInstanceState)
@@ -151,6 +174,9 @@ class MainActivity : ComponentActivity() {
     configureAppCheck(this, intent)
     // STEP 2: Enable persistent Firestore offline cache (100 MB) and Coil disk image cache (100 MB)
     OfflineCacheManager.initialize(this)
+    // STEP 3: Check Google Play Immediate In-App Update right at launch (even before sign-in)
+    appUpdateManager = runCatching { AppUpdateManagerFactory.create(this) }.getOrNull()
+    checkPlayStoreImmediateUpdate(resumeOnly = false)
     deepLinkFlow.value = PropertyLocalNotifier.extractDeepLink(intent)
     enableEdgeToEdge()
     setContent {
@@ -159,8 +185,83 @@ class MainActivity : ComponentActivity() {
         AppNavigation(
           pendingDeepLink = pendingDeepLink,
           onConsumeDeepLink = { deepLinkFlow.value = null },
+          onTriggerPlayUpdate = { onFallback ->
+            triggerPlayStoreImmediateUpdate(onFallback = onFallback)
+          },
         )
       }
+    }
+  }
+
+  override fun onResume() {
+    super.onResume()
+    checkPlayStoreImmediateUpdate(resumeOnly = true)
+  }
+
+  private fun checkPlayStoreImmediateUpdate(resumeOnly: Boolean) {
+    val manager = appUpdateManager ?: return
+    if (updateFlowActive) return
+    runCatching {
+      manager.appUpdateInfo.addOnSuccessListener { info ->
+        val shouldStart =
+          when (info.updateAvailability()) {
+            UpdateAvailability.DEVELOPER_TRIGGERED_UPDATE_IN_PROGRESS -> true
+            UpdateAvailability.UPDATE_AVAILABLE -> !resumeOnly
+            else -> false
+          }
+        if (shouldStart && info.isUpdateTypeAllowed(AppUpdateType.IMMEDIATE)) {
+          runCatching {
+            updateFlowActive = true
+            manager.startUpdateFlowForResult(
+              info,
+              playUpdateLauncher,
+              AppUpdateOptions.newBuilder(AppUpdateType.IMMEDIATE).build(),
+            )
+          }.onFailure {
+            updateFlowActive = false
+          }
+        }
+      }
+    }
+  }
+
+  private fun triggerPlayStoreImmediateUpdate(onFallback: () -> Unit) {
+    val manager = appUpdateManager
+    if (manager == null) {
+      onFallback()
+      return
+    }
+    runCatching {
+      manager.appUpdateInfo
+        .addOnSuccessListener { info ->
+          val canLaunchPlay =
+            (info.updateAvailability() == UpdateAvailability.UPDATE_AVAILABLE ||
+              info.updateAvailability() == UpdateAvailability.DEVELOPER_TRIGGERED_UPDATE_IN_PROGRESS) &&
+              info.isUpdateTypeAllowed(AppUpdateType.IMMEDIATE)
+          if (canLaunchPlay) {
+            val started =
+              runCatching {
+                updateFlowActive = true
+                manager.startUpdateFlowForResult(
+                  info,
+                  playUpdateLauncher,
+                  AppUpdateOptions.newBuilder(AppUpdateType.IMMEDIATE).build(),
+                )
+                true
+              }.getOrDefault(false)
+            if (!started) {
+              updateFlowActive = false
+              onFallback()
+            }
+          } else {
+            onFallback()
+          }
+        }
+        .addOnFailureListener {
+          onFallback()
+        }
+    }.onFailure {
+      onFallback()
     }
   }
 
@@ -177,6 +278,7 @@ class MainActivity : ComponentActivity() {
 fun AppNavigation(
   pendingDeepLink: NotificationDeepLink? = null,
   onConsumeDeepLink: () -> Unit = {},
+  onTriggerPlayUpdate: (onFallback: () -> Unit) -> Unit = { fallback -> fallback() },
 ) {
   val context = LocalContext.current
   val auth =
@@ -230,8 +332,49 @@ fun AppNavigation(
       var hasAcceptedTerms by remember(user.uid) {
         mutableStateOf(termsAcceptanceStore.hasAccepted(user.uid))
       }
+      var updateRequirement by remember(user.uid) {
+        mutableStateOf<AppUpdateRequirement?>(null)
+      }
+      var isCheckingUpdate by remember(user.uid) { mutableStateOf(false) }
+      var updateCheckTrigger by remember(user.uid) { mutableStateOf(0) }
+      val lifecycleOwner = LocalLifecycleOwner.current
 
-      if (!hasAcceptedTerms) {
+      DisposableEffect(lifecycleOwner, user.uid) {
+        val observer = LifecycleEventObserver { _, event ->
+          if (event == Lifecycle.Event.ON_RESUME) {
+            updateCheckTrigger++
+          }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+      }
+
+      LaunchedEffect(user.uid, updateCheckTrigger) {
+        isCheckingUpdate = true
+        val requirement =
+          runCatching {
+            val db = OfflineCacheManager.getConfiguredFirestore(context)
+            AppUpdateChecker.fetchUpdateRequirement(db)
+          }.getOrNull()
+        if (requirement != null) {
+          updateRequirement = requirement
+        }
+        isCheckingUpdate = false
+      }
+
+      val activeUpdateReq = updateRequirement
+      if (activeUpdateReq != null && (activeUpdateReq.isUpdateRequired || activeUpdateReq.isMaintenanceMode)) {
+        ForceUpdateScreen(
+          requirement = activeUpdateReq,
+          isChecking = isCheckingUpdate,
+          onUpdateNow = {
+            onTriggerPlayUpdate {
+              AppUpdateChecker.openPlayStoreUpdate(context, activeUpdateReq.playStoreUrl)
+            }
+          },
+          onCheckAgain = { updateCheckTrigger++ },
+        )
+      } else if (!hasAcceptedTerms) {
         TermsAndConditionsScreen(
           isPremiumActive = false,
           requireAcceptance = true,

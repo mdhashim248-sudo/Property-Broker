@@ -35,7 +35,6 @@ import {
 import {
   FIREBASE_CONFIG,
   FIRESTORE_DATABASE_ID,
-  ADMIN_EMAIL,
   getPresetForCategory
 } from "./firebase-config.js";
 
@@ -100,7 +99,9 @@ export function subscribeAuth(callback) {
 
 export function subscribeProperties(onData, onError) {
   const q = query(collection(db, "properties"), orderBy("updatedAt", "desc"), limit(200));
-  return onSnapshot(
+  let unsubscribed = false;
+  let fallbackUnsub = null;
+  const primaryUnsub = onSnapshot(
     q,
     (snap) => {
       const items = snap.docs.map((d) => ({ id: d.id, ...d.data() }));
@@ -108,15 +109,27 @@ export function subscribeProperties(onData, onError) {
     },
     (err) => {
       // Fallback if any legacy doc lacks updatedAt
-      if (err?.code === "failed-precondition") {
-        onSnapshot(query(collection(db, "properties"), limit(200)), (snap) => {
-          onData(snap.docs.map((d) => ({ id: d.id, ...d.data() })));
-        }, onError);
+      if (err?.code === "failed-precondition" && !unsubscribed) {
+        fallbackUnsub = onSnapshot(
+          query(collection(db, "properties"), limit(200)),
+          (snap) => {
+            onData(snap.docs.map((d) => ({ id: d.id, ...d.data() })));
+          },
+          onError
+        );
       } else {
         onError?.(err);
       }
     }
   );
+  return () => {
+    unsubscribed = true;
+    primaryUnsub();
+    if (fallbackUnsub) {
+      fallbackUnsub();
+      fallbackUnsub = null;
+    }
+  };
 }
 
 export async function fetchPropertiesOnce() {

@@ -120,4 +120,12 @@
     <string name="auto_compressor_hint">Large photos &amp; videos are automatically high-compressed for fast upload (up to 2 photos + 1 video).</string>
     <string name="compressing_photos_status">High-compressing photos…</string>
     <string name="compressing_video_status">High-compressing video… %1$d%%</string>
+    <string name="force_update_title">Update Required</string>
+    <string name="force_update_message">A new version of Property Broker is available. Please update the app first to continue with the latest features and security improvements.</string>
+    <string name="force_update_button">Update Now</string>
+    <string name="force_update_check_again">Check Again</string>
+    <string name="force_update_version_badge">Current v%1$s  →  Latest v%2$s</string>
+    <string name="force_update_logo_cd">Property Broker app logo</string>
+    <string name="maintenance_mode_title">Maintenance in Progress</string>
+    <string name="maintenance_mode_message">Property Broker is currently undergoing scheduled maintenance. Please try again in a little while.</string>
 </resources>

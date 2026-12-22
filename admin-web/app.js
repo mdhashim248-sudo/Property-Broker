@@ -2,7 +2,6 @@
  * Property Broker — Admin Web Portal UI Controller
  */
 import {
-  ADMIN_EMAIL,
   BUYER_PASS_CONTACT_LIMIT,
   LISTING_STATUSES,
   PAYMENT_TEST_END_ISO,
@@ -3281,13 +3280,13 @@ function bindEvents() {
 
   $("settings-form").addEventListener("submit", async (e) => {
     e.preventDefault();
-    const latestVersion = $("cfg-latest-version").value.trim() || "5.0";
+    const latestVersion = $("cfg-latest-version").value.trim() || "9.1";
     const maintenanceMode = $("cfg-maintenance").checked;
     try {
       await saveAppSettings(
         {
           latestVersion,
-          minSupportedVersion: $("cfg-min-version").value.trim() || "2.0",
+          minSupportedVersion: $("cfg-min-version").value.trim() || "9.1",
           premiumPriceInr: Number($("cfg-premium-price").value) || 0,
           premiumDurationDays: Number($("cfg-premium-days").value) || 30,
           premiumActivationDate: $("cfg-launch-date").value || "",

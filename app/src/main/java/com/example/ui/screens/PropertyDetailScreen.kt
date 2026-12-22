@@ -319,16 +319,14 @@ fun PropertyDetailContent(
             )
           }
           if (isOwner) {
-            val ownerPropId = loadedProperty?.id
-            if (ownerPropId != null) {
-              IconButton(
-                onClick = {
-                  onDeleteProperty(ownerPropId)
-                  onBack()
-                }
-              ) {
-                Icon(Icons.Filled.DeleteOutline, contentDescription = "Delete property")
+            val ownerPropId = loadedProperty.id
+            IconButton(
+              onClick = {
+                onDeleteProperty(ownerPropId)
+                onBack()
               }
+            ) {
+              Icon(Icons.Filled.DeleteOutline, contentDescription = "Delete property")
             }
           }
         },

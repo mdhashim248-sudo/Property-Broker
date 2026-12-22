@@ -288,7 +288,7 @@ object MediaCompressor {
           onProgress = onProgress,
         )
       if (pass2Ok && pass2File.exists() && pass2File.length() > 0L) {
-        runCatching { finalFile?.delete() }
+        runCatching { finalFile.delete() }
         finalFile = pass2File
       } else {
         runCatching { pass2File.delete() }

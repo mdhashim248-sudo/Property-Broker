@@ -18,7 +18,6 @@ export const FIRESTORE_DATABASE_ID =
   "ai-studio-android-property-927de2c4-bc76-4f59-b4aa-99e514cdbdd6";
 
 // Admin authorization is enforced server-side in firestore.rules (never expose personal admin email in public client JS)
-export const ADMIN_EMAIL = "";
 
 // 3-Phase Payment Schedule (authoritative clock is Firestore server request.time):
 // Phase 1 (Live Testing): before 2026-11-23 14:00 IST (08:30 UTC)

@@ -436,22 +436,47 @@ class PropertyRepository(
     return try {
       val uid = requireUserId()
       check(uid == userId) { "Signed-in user changed; refusing cross-user delete." }
-      // Delete user's own listings & private contacts
-      val ownListings = db.collection("properties").whereEqualTo("ownerId", userId).get().await()
-      for (doc in ownListings.documents) {
-        runCatching {
-          val mediaDocs = doc.reference.collection("media").get().await()
-          for (mediaDoc in mediaDocs.documents) {
-            runCatching { mediaDoc.reference.delete().await() }
+      // Delete user's own listings & private contacts (bounded per pass)
+      while (true) {
+        val ownListings =
+          db.collection("properties")
+            .whereEqualTo("ownerId", userId)
+            .limit(50)
+            .get()
+            .await()
+        if (ownListings.isEmpty) break
+        var deletedInBatch = 0
+        for (doc in ownListings.documents) {
+          runCatching {
+            val mediaDocs = doc.reference.collection("media").limit(25).get().await()
+            for (mediaDoc in mediaDocs.documents) {
+              runCatching { mediaDoc.reference.delete().await() }
+            }
+          }
+          runCatching { doc.reference.collection("private").document("contact").delete().await() }
+          if (runCatching { doc.reference.delete().await() }.isSuccess) {
+            deletedInBatch++
           }
         }
-        runCatching { doc.reference.collection("private").document("contact").delete().await() }
-        runCatching { doc.reference.delete().await() }
+        if (deletedInBatch == 0 || ownListings.size() < 50) break
       }
-      // Delete user's saved favorites
-      val favs = db.collection("users").document(userId).collection("favorites").get().await()
-      for (fav in favs.documents) {
-        runCatching { fav.reference.delete().await() }
+      // Delete user's saved favorites (bounded per pass)
+      while (true) {
+        val favs =
+          db.collection("users")
+            .document(userId)
+            .collection("favorites")
+            .limit(100)
+            .get()
+            .await()
+        if (favs.isEmpty) break
+        var deletedInBatch = 0
+        for (fav in favs.documents) {
+          if (runCatching { fav.reference.delete().await() }.isSuccess) {
+            deletedInBatch++
+          }
+        }
+        if (deletedInBatch == 0 || favs.size() < 100) break
       }
       // Delete user profile document
       path = "users/$userId"
