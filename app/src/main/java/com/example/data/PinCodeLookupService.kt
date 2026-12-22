@@ -120,7 +120,7 @@ object PinCodeLookupService {
           connectTimeout = 5000
           readTimeout = 5000
           setRequestProperty("Accept", "application/json")
-          setRequestProperty("User-Agent", "PropertyBrokerAndroid/9.1")
+          setRequestProperty("User-Agent", "PropertyBrokerAndroid/1.1")
         }
       conn = httpConn
       if (httpConn.responseCode != HttpURLConnection.HTTP_OK) return@runCatching null

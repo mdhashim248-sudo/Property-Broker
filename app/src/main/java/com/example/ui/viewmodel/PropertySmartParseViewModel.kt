@@ -7,18 +7,28 @@ import com.example.BuildConfig
 import com.example.data.model.ListingType
 import com.example.data.model.PropertyCategory
 import com.google.firebase.Firebase
+import com.google.firebase.ai.GenerativeModel
 import com.google.firebase.ai.ai
+import com.google.firebase.ai.type.QuotaExceededException
+import com.google.firebase.ai.type.RequestTimeoutException
+import com.google.firebase.ai.type.ResponseStoppedException
 import com.google.firebase.ai.type.Schema
+import com.google.firebase.ai.type.ServerException
+import com.google.firebase.ai.type.ThinkingLevel
 import com.google.firebase.ai.type.content
 import com.google.firebase.ai.type.generationConfig
+import com.google.firebase.ai.type.thinkingConfig
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.TimeoutCancellationException
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeout
 import org.json.JSONObject
+import java.io.IOException
 
 data class ParsedPropertyDraft(
   val listingType: ListingType,
@@ -162,35 +172,79 @@ class PropertySmartParseViewModel : ViewModel() {
         ),
     )
 
-  private val model by lazy {
-    val config =
-      generationConfig {
-        responseMimeType = "application/json"
-        responseSchema = parserSchema
-      }
+  private val systemPromptContent by lazy {
+    content {
+      text(
+        "You are an expert Indian real-estate listing parser for the Property Broker Android app. " +
+          "Users paste raw, messy property messages copied from WhatsApp, SMS, Facebook, or notes (in English, Hindi, or Hinglish). " +
+          "Your job is to accurately sort and extract every property detail into clean structured JSON so the Add Property form is automatically ready to save. " +
+          "Handle Indian real-estate shorthand accurately: " +
+          "'Cr'/'Crore' = 10,000,000; 'L'/'Lac'/'Lakh' = 100,000; 'K'/'Hazaar' = 1,000; " +
+          "'HD'/'Heavy Dep'/'Heavy Deposit' -> HEAVY_DEPOSIT; 'On Rent'/'Kiraye'/'Rent' -> RENT; 'For Sale'/'Bechna'/'Buy' -> SALE; " +
+          "'Flat'/'BHK'/'RK' -> APARTMENT; 'Gala'/'Godown'/'Industrial' -> GALA; 'Dukan'/'Showroom'/'Shop' -> SHOP; " +
+          "'Bungalow'/'Row House'/'Villa' -> VILLA; 'Plot'/'Zameen'/'Land' -> PLOT; 'Office' -> OFFICE. " +
+          "Infer the Indian State when the City is unambiguous (e.g. Mumbai/Thane/Mira Road/Navi Mumbai/Pune -> Maharashtra). " +
+          "Strip emojis, WhatsApp formatting stars (*), and forwarding headers from structured fields, and never fabricate phone numbers or prices that are not in the input."
+      )
+    }
+  }
+
+  private fun createModel(modelName: String, level: ThinkingLevel): GenerativeModel =
     Firebase.ai.generativeModel(
-      modelName = MODEL_NAME,
-      generationConfig = config,
-      systemInstruction =
-        content {
-          text(
-            "You are an expert Indian real-estate listing parser for the Property Broker Android app. " +
-              "Users paste raw, messy property messages copied from WhatsApp, SMS, Facebook, or notes (in English, Hindi, or Hinglish). " +
-              "Your job is to accurately sort and extract every property detail into clean structured JSON so the Add Property form is automatically ready to save. " +
-              "Handle Indian real-estate shorthand accurately: " +
-              "'Cr'/'Crore' = 10,000,000; 'L'/'Lac'/'Lakh' = 100,000; 'K'/'Hazaar' = 1,000; " +
-              "'HD'/'Heavy Dep'/'Heavy Deposit' -> HEAVY_DEPOSIT; 'On Rent'/'Kiraye'/'Rent' -> RENT; 'For Sale'/'Bechna'/'Buy' -> SALE; " +
-              "'Flat'/'BHK'/'RK' -> APARTMENT; 'Gala'/'Godown'/'Industrial' -> GALA; 'Dukan'/'Showroom'/'Shop' -> SHOP; " +
-              "'Bungalow'/'Row House'/'Villa' -> VILLA; 'Plot'/'Zameen'/'Land' -> PLOT; 'Office' -> OFFICE. " +
-              "Infer the Indian State when the City is unambiguous (e.g. Mumbai/Thane/Mira Road/Navi Mumbai/Pune -> Maharashtra). " +
-              "Strip emojis, WhatsApp formatting stars (*), and forwarding headers from structured fields, and never fabricate phone numbers or prices that are not in the input."
-          )
+      modelName = modelName,
+      generationConfig =
+        generationConfig {
+          responseMimeType = "application/json"
+          responseSchema = parserSchema
+          maxOutputTokens = MAX_OUTPUT_TOKENS
+          thinkingConfig = thinkingConfig {
+            thinkingLevel = level
+          }
         },
+      systemInstruction = systemPromptContent,
     )
+
+  private val primaryModel by lazy {
+    // gemini-4-hydrogen defaults to HIGH and rejects MINIMAL with HTTP 400; LOW keeps latency fast.
+    createModel(modelName = PRIMARY_MODEL_NAME, level = ThinkingLevel.LOW)
+  }
+
+  private val fallbackModel by lazy {
+    createModel(modelName = FALLBACK_MODEL_NAME, level = ThinkingLevel.MINIMAL)
   }
 
   private val _uiState = MutableStateFlow<SmartParseUiState>(SmartParseUiState.Idle)
   val uiState: StateFlow<SmartParseUiState> = _uiState.asStateFlow()
+
+  private fun isTransientAiFailure(e: Exception): Boolean {
+    if (e is RequestTimeoutException || e is QuotaExceededException) return true
+    if (e is ServerException) {
+      val message = e.message.orEmpty().lowercase()
+      if ("app check" in message || NON_TRANSIENT_HTTP_REGEX.containsMatchIn(message)) {
+        return false
+      }
+      return TRANSIENT_HTTP_REGEX.containsMatchIn(message) ||
+        TRANSIENT_PHRASES.any { it in message }
+    }
+    return false
+  }
+
+  private suspend fun <T> runWithFallback(
+    block: suspend (GenerativeModel) -> T,
+  ): T {
+    try {
+      return withTimeout(PRIMARY_TIMEOUT_MS) { block(primaryModel) }
+    } catch (e: TimeoutCancellationException) {
+      currentCoroutineContext().ensureActive()
+      Log.w(TAG, "Primary AI parser timed out; falling back to flash-lite", e)
+    } catch (e: CancellationException) {
+      throw e
+    } catch (e: Exception) {
+      if (!isTransientAiFailure(e)) throw e
+      Log.w(TAG, "Primary AI parser hit transient error; falling back to flash-lite", e)
+    }
+    return withTimeout(FALLBACK_TIMEOUT_MS) { block(fallbackModel) }
+  }
 
   fun parseRawPropertyText(
     rawText: String,
@@ -216,30 +270,53 @@ class PropertySmartParseViewModel : ViewModel() {
 
     viewModelScope.launch {
       try {
-        val response =
-          withTimeout(INFERENCE_TIMEOUT_MS) {
-            model.generateContent(prompt)
-          }
         val jsonText =
-          response.text?.takeIf { it.isNotBlank() }
-            ?: throw IllegalStateException("AI returned an empty response. Please try again.")
+          runWithFallback { model ->
+            val buffer = StringBuilder()
+            model.generateContentStream(prompt).collect { chunk ->
+              val piece = chunk.text
+              if (!piece.isNullOrEmpty()) {
+                buffer.append(piece)
+              }
+            }
+            buffer.toString().trim()
+          }
+        if (jsonText.isBlank()) {
+          throw IllegalStateException("AI returned an empty response. Please try again.")
+        }
 
         val draft = parseJsonToDraft(jsonText, defaultListingType)
         _uiState.value = SmartParseUiState.Success(draft)
       } catch (e: TimeoutCancellationException) {
         if (BuildConfig.DEBUG) Log.e(TAG, "Smart paste AI parse timed out", e) else Log.e(TAG, "Smart paste AI parse timed out")
         _uiState.value =
-          SmartParseUiState.Error("AI parsing timed out after 60 seconds. Check your internet and try again.")
+          SmartParseUiState.Error("AI parsing timed out. Please check your internet and try again.")
       } catch (e: CancellationException) {
         throw e
       } catch (e: Exception) {
         if (BuildConfig.DEBUG) Log.e(TAG, "Smart paste AI parse failed", e) else Log.e(TAG, "Smart paste AI parse failed")
-        _uiState.value =
-          SmartParseUiState.Error(
-            (if (BuildConfig.DEBUG) e.localizedMessage else null)
-              ?: "Unable to sort property details right now. Please try again."
-          )
+        _uiState.value = SmartParseUiState.Error(mapUserFriendlyError(e))
       }
+    }
+  }
+
+  private fun mapUserFriendlyError(e: Exception): String {
+    if (BuildConfig.DEBUG) {
+      e.localizedMessage?.takeIf { it.isNotBlank() }?.let { return it }
+    }
+    val raw = e.message.orEmpty().lowercase()
+    return when {
+      e is QuotaExceededException || "429" in raw || "quota" in raw ->
+        "AI service is busy right now. Please wait a minute and try again."
+      e is ResponseStoppedException ->
+        "Message was too long for AI to sort. Please shorten it and try again."
+      e is IOException || "network" in raw || "unable to resolve host" in raw ->
+        "No internet connection. Please connect and try again."
+      "app check" in raw || "403" in raw || "permission_denied" in raw ->
+        "App verification failed for AI service. Please update the app or try again later."
+      "503" in raw || "504" in raw || "unavailable" in raw || "overloaded" in raw ->
+        "AI service is temporarily unavailable. Please try again shortly."
+      else -> "Unable to sort property details right now. Please try again."
     }
   }
 
@@ -330,8 +407,26 @@ class PropertySmartParseViewModel : ViewModel() {
 
   private companion object {
     const val TAG = "PropertySmartParseVM"
-    const val MODEL_NAME = "gemini-3.8-flash"
-    const val INFERENCE_TIMEOUT_MS = 60_000L
+    const val PRIMARY_MODEL_NAME = "gemini-4-hydrogen"
+    const val FALLBACK_MODEL_NAME = "gemini-3.5-flash-lite"
+    const val MAX_OUTPUT_TOKENS = 4096
+    const val PRIMARY_TIMEOUT_MS = 25_000L
+    const val FALLBACK_TIMEOUT_MS = 35_000L
     const val MAX_INPUT_CHARS = 3500
+
+    val TRANSIENT_HTTP_REGEX = Regex("\\b(?:429|503|504)\\b")
+    val NON_TRANSIENT_HTTP_REGEX = Regex("\\b(?:400|401|403)\\b")
+    val TRANSIENT_PHRASES =
+      listOf(
+        "unavailable",
+        "overloaded",
+        "high demand",
+        "resource exhausted",
+        "resource_exhausted",
+        "quota",
+        "rate limit",
+        "too many requests",
+        "deadline exceeded",
+      )
   }
 }

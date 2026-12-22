@@ -556,7 +556,13 @@ function startLiveSubscriptions() {
     subscribeAppSettings((cfg) => {
       if (!cfg) return;
       if (cfg.latestVersion) $("cfg-latest-version").value = cfg.latestVersion;
+      if (cfg.latestVersionCode != null && $("cfg-latest-version-code")) {
+        $("cfg-latest-version-code").value = cfg.latestVersionCode;
+      }
       if (cfg.minSupportedVersion) $("cfg-min-version").value = cfg.minSupportedVersion;
+      if (cfg.minSupportedVersionCode != null && $("cfg-min-version-code")) {
+        $("cfg-min-version-code").value = cfg.minSupportedVersionCode;
+      }
       if (cfg.premiumPriceInr != null) $("cfg-premium-price").value = cfg.premiumPriceInr;
       if (cfg.premiumDurationDays != null) $("cfg-premium-days").value = cfg.premiumDurationDays;
       if (cfg.premiumActivationDate) $("cfg-launch-date").value = cfg.premiumActivationDate;
@@ -3280,13 +3286,18 @@ function bindEvents() {
 
   $("settings-form").addEventListener("submit", async (e) => {
     e.preventDefault();
-    const latestVersion = $("cfg-latest-version").value.trim() || "9.1";
+    const latestVersion = $("cfg-latest-version").value.trim() || "1.1";
+    const latestVersionCode = Math.max(1, Number($("cfg-latest-version-code")?.value) || 10);
+    const minSupportedVersion = $("cfg-min-version").value.trim() || "1.1";
+    const minSupportedVersionCode = Math.max(1, Number($("cfg-min-version-code")?.value) || 10);
     const maintenanceMode = $("cfg-maintenance").checked;
     try {
       await saveAppSettings(
         {
           latestVersion,
-          minSupportedVersion: $("cfg-min-version").value.trim() || "9.1",
+          latestVersionCode,
+          minSupportedVersion,
+          minSupportedVersionCode,
           premiumPriceInr: Number($("cfg-premium-price").value) || 0,
           premiumDurationDays: Number($("cfg-premium-days").value) || 30,
           premiumActivationDate: $("cfg-launch-date").value || "",

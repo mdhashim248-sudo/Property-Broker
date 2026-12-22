@@ -459,7 +459,7 @@ fun MapLocationPickerDialog(
                   text =
                     when {
                       isResolvingAddress -> stringResource(R.string.map_picker_resolving)
-                      !resolvedAddress.isNullOrBlank() -> resolvedAddress!!
+                      !resolvedAddress.isNullOrBlank() -> resolvedAddress.orEmpty()
                       else -> stringResource(R.string.map_picker_pinned_location)
                     },
                   fontWeight = FontWeight.Bold,

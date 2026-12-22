@@ -16,8 +16,8 @@ android {
     applicationId = "com.aistudio.propertybroker.vrmtqp"
     minSdk = 24
     targetSdk = 36
-    versionCode = 9
-    versionName = "9.1"
+    versionCode = 10
+    versionName = "1.1"
 
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
   }

@@ -87,18 +87,42 @@ object AppUpdateChecker {
         return AppUpdateRequirement(playStoreUrl = defaultUrl)
       }
       val currentVer = BuildConfig.VERSION_NAME
+      val currentCode = BuildConfig.VERSION_CODE.toLong()
+      val latestCode = snap.getLong("latestVersionCode") ?: 0L
+      val minSupportedCode = snap.getLong("minSupportedVersionCode") ?: 0L
       val latestVer = snap.getString("latestVersion")?.trim().orEmpty()
       val minSupportedVer = snap.getString("minSupportedVersion")?.trim().orEmpty()
       val maintenance = snap.getBoolean("maintenanceMode") == true
       val banner = snap.getString("announcementBanner")?.trim().orEmpty()
       val safeUrl = resolveSafePlayStoreUrl(snap.getString("playStoreUrl"))
 
-      val needsLatest = isRemoteVersionNewer(currentVer, latestVer)
-      val belowMin = isRemoteVersionNewer(currentVer, minSupportedVer)
+      val hasCodeConfig = latestCode > 0L || minSupportedCode > 0L
+      val needsLatest: Boolean
+      val belowMin: Boolean
+      if (hasCodeConfig) {
+        needsLatest = latestCode > currentCode
+        belowMin = minSupportedCode > currentCode
+      } else {
+        // Guard against false lockout after versionName reset (9.1 -> 1.0 with versionCode 10)
+        // when an older Admin doc only stored legacy versionName strings like "5.0" or "9.1".
+        val isPreResetLegacy = { remote: String ->
+          val remoteMajor = parseNumericParts(remote).firstOrNull() ?: 0
+          val currentMajor = parseNumericParts(currentVer).firstOrNull() ?: 0
+          currentCode >= 10L && currentMajor == 1 && remoteMajor >= 2
+        }
+        needsLatest =
+          latestVer.isNotEmpty() && !isPreResetLegacy(latestVer) && isRemoteVersionNewer(currentVer, latestVer)
+        belowMin =
+          minSupportedVer.isNotEmpty() && !isPreResetLegacy(minSupportedVer) && isRemoteVersionNewer(currentVer, minSupportedVer)
+      }
+
       val displayTarget =
         when {
-          needsLatest -> latestVer
-          belowMin -> minSupportedVer
+          needsLatest && latestVer.isNotBlank() && !hasCodeConfig -> latestVer
+          belowMin && minSupportedVer.isNotBlank() && !hasCodeConfig -> minSupportedVer
+          needsLatest && latestVer.isNotBlank() && latestVer != currentVer -> latestVer
+          needsLatest && latestCode > currentCode -> "build $latestCode"
+          belowMin && minSupportedCode > currentCode -> "build $minSupportedCode"
           else -> latestVer.ifBlank { currentVer }
         }
 

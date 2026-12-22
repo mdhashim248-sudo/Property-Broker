@@ -486,10 +486,16 @@ export async function revokeUserPremiumPass(userId) {
 // ---------------- Chats & App Config ----------------
 
 export async function deleteChatThread(chatId) {
-  const msgsSnap = await getDocs(collection(db, "chats", chatId, "messages"));
-  await Promise.all(
-    msgsSnap.docs.map((m) => deleteDoc(doc(db, "chats", chatId, "messages", m.id)))
-  );
+  while (true) {
+    const msgsSnap = await getDocs(
+      query(collection(db, "chats", chatId, "messages"), limit(200))
+    );
+    if (msgsSnap.empty) break;
+    await Promise.all(
+      msgsSnap.docs.map((m) => deleteDoc(doc(db, "chats", chatId, "messages", m.id)))
+    );
+    if (msgsSnap.size < 200) break;
+  }
   await deleteDoc(doc(db, "chats", chatId));
 }
 

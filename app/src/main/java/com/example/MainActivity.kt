@@ -339,10 +339,16 @@ fun AppNavigation(
       var updateCheckTrigger by remember(user.uid) { mutableStateOf(0) }
       val lifecycleOwner = LocalLifecycleOwner.current
 
+      var isFirstResume by remember(user.uid) { mutableStateOf(true) }
+
       DisposableEffect(lifecycleOwner, user.uid) {
         val observer = LifecycleEventObserver { _, event ->
           if (event == Lifecycle.Event.ON_RESUME) {
-            updateCheckTrigger++
+            if (isFirstResume) {
+              isFirstResume = false
+            } else {
+              updateCheckTrigger++
+            }
           }
         }
         lifecycleOwner.lifecycle.addObserver(observer)

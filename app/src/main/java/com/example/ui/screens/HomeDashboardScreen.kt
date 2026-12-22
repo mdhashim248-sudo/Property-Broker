@@ -146,13 +146,35 @@ fun HomeDashboardScreen(
     topBar = {
       TopAppBar(
         title = {
-          Text(
-            text = stringResource(R.string.app_name),
-            fontSize = 18.sp,
-            fontWeight = FontWeight.Bold,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-          )
+          Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+          ) {
+            Surface(
+              shape = RoundedCornerShape(9.dp),
+              color = Color.White,
+              shadowElevation = 2.dp,
+              modifier = Modifier.size(34.dp),
+            ) {
+              Image(
+                painter = painterResource(id = R.drawable.ic_property_broker_fg),
+                contentDescription = stringResource(R.string.force_update_logo_cd),
+                contentScale = ContentScale.Fit,
+                modifier =
+                  Modifier.fillMaxSize()
+                    .padding(1.dp)
+                    .clip(RoundedCornerShape(8.dp))
+                    .testTag("dashboard_app_logo"),
+              )
+            }
+            Text(
+              text = stringResource(R.string.app_name),
+              fontSize = 18.sp,
+              fontWeight = FontWeight.Bold,
+              maxLines = 1,
+              overflow = TextOverflow.Ellipsis,
+            )
+          }
         },
         colors =
           TopAppBarDefaults.topAppBarColors(

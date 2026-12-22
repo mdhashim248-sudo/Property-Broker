@@ -659,12 +659,20 @@
               </div>
               <form id="settings-form" class="form-grid">
                 <div class="field">
-                  <label for="cfg-latest-version">Latest App Version (triggers immediate update)</label>
-                  <input id="cfg-latest-version" class="input" type="text" value="9.1" />
+                  <label for="cfg-latest-version">Latest App Version Name</label>
+                  <input id="cfg-latest-version" class="input" type="text" value="1.1" />
                 </div>
                 <div class="field">
-                  <label for="cfg-min-version">Minimum Supported Version</label>
-                  <input id="cfg-min-version" class="input" type="text" value="9.1" />
+                  <label for="cfg-latest-version-code">Latest Version Code (triggers force update)</label>
+                  <input id="cfg-latest-version-code" class="input" type="number" min="1" value="10" />
+                </div>
+                <div class="field">
+                  <label for="cfg-min-version">Minimum Supported Version Name</label>
+                  <input id="cfg-min-version" class="input" type="text" value="1.1" />
+                </div>
+                <div class="field">
+                  <label for="cfg-min-version-code">Minimum Supported Version Code</label>
+                  <input id="cfg-min-version-code" class="input" type="number" min="1" value="10" />
                 </div>
                 <div class="field">
                   <label for="cfg-premium-price">Premium Pass Price (INR — Disabled)</label>
